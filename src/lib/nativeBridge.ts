@@ -1,9 +1,13 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import type { DayPlan, ScheduleItem } from '../types/schedule';
+import type { ThemeId } from './themes';
 import { getTodayDateStr, timeToMinutes } from './time';
 
 export interface WidgetSyncPayload {
   date: string;
+  themeId: ThemeId;
+  targetBedTime: string;
+  itemsJson: string;
   currentTitle: string;
   currentTimeRange: string;
   currentCategory: string;
@@ -17,8 +21,22 @@ export interface WidgetSyncPayload {
   updatedAt: string;
 }
 
+export interface PinWidgetResult {
+  supported: boolean;
+  requested: boolean;
+  widgetCount: number;
+}
+
+export interface WidgetStatusResult {
+  widgetCount: number;
+  pinSupported: boolean;
+  completedIds: string[];
+}
+
 interface ScheduleWidgetPluginInterface {
   syncScheduleState(payload: WidgetSyncPayload): Promise<{ ok: boolean }>;
+  requestPinWidget(): Promise<PinWidgetResult>;
+  getWidgetStatus(options?: { consumeCompleted?: boolean }): Promise<WidgetStatusResult>;
   clearOngoingNotification(): Promise<{ ok: boolean }>;
 }
 
@@ -31,14 +49,30 @@ export function isNativeAndroid(): boolean {
 export function buildWidgetSnapshot(
   plan: DayPlan | undefined,
   nowMinutes: number,
-  ongoingEnabled: boolean
+  ongoingEnabled: boolean,
+  themeId: ThemeId = 'paper'
 ): WidgetSyncPayload {
   const date = plan?.date || getTodayDateStr();
+  const targetBedTime = plan?.targetBedTime || '23:30';
+  const itemsJson = JSON.stringify(
+    (plan?.items || []).map((i) => ({
+      id: i.id,
+      title: i.title,
+      startTime: i.startTime,
+      endTime: i.endTime,
+      status: i.status,
+      category: i.category,
+    }))
+  );
+
   if (!plan || plan.items.length === 0) {
     return {
       date,
+      themeId,
+      targetBedTime,
+      itemsJson: '[]',
       currentTitle: '今日尚未生成节律计划',
-      currentTimeRange: '打开朝夕智排 · 录入睡眠',
+      currentTimeRange: '打开朝夕智排 · 记录睡眠',
       currentCategory: 'routine',
       nextTitle: '上传手表睡眠截图或一键打卡',
       nextTime: '--:--',
@@ -76,15 +110,18 @@ export function buildWidgetSnapshot(
 
   return {
     date,
+    themeId,
+    targetBedTime,
+    itemsJson,
     currentTitle: focusItem
       ? overdueItems.length > 0 && !currentItem
-        ? `待补做：${focusItem.title}`
+        ? `待补：${focusItem.title}`
         : focusItem.title
-      : '今日计划已全部完成 🎉',
-    currentTimeRange: focusItem ? `${focusItem.startTime} - ${focusItem.endTime}` : '好好休息，准备入睡',
+      : '今日计划已全部完成',
+    currentTimeRange: focusItem ? `${focusItem.startTime} – ${focusItem.endTime}` : '好好休息，准备入睡',
     currentCategory: focusItem?.category || 'rest',
     nextTitle: nextItem && nextItem.id !== focusItem?.id ? nextItem.title : '之后暂无待办安排',
-    nextTime: nextItem && nextItem.id !== focusItem?.id ? nextItem.startTime : plan.targetBedTime,
+    nextTime: nextItem && nextItem.id !== focusItem?.id ? nextItem.startTime : targetBedTime,
     overdueCount: overdueItems.length,
     overdueTitle: overdueItems[0]?.title || '',
     doneCount,
@@ -97,9 +134,10 @@ export function buildWidgetSnapshot(
 export async function syncNativeWidgetAndLockscreen(
   plan: DayPlan | undefined,
   nowMinutes: number,
-  ongoingEnabled: boolean
+  ongoingEnabled: boolean,
+  themeId: ThemeId = 'paper'
 ): Promise<void> {
-  const payload = buildWidgetSnapshot(plan, nowMinutes, ongoingEnabled);
+  const payload = buildWidgetSnapshot(plan, nowMinutes, ongoingEnabled, themeId);
   try {
     localStorage.setItem('rhythmai_widget_snapshot', JSON.stringify(payload));
   } catch {
@@ -111,6 +149,28 @@ export async function syncNativeWidgetAndLockscreen(
   try {
     await ScheduleWidget.syncScheduleState(payload);
   } catch {
-    // Plugin might not be registered in pure web preview
+    // ignore in non-native preview
+  }
+}
+
+export async function requestPinDesktopWidget(): Promise<PinWidgetResult> {
+  if (!isNativeAndroid()) {
+    return { supported: false, requested: false, widgetCount: 0 };
+  }
+  try {
+    return await ScheduleWidget.requestPinWidget();
+  } catch {
+    return { supported: false, requested: false, widgetCount: 0 };
+  }
+}
+
+export async function fetchWidgetStatus(consumeCompleted = false): Promise<WidgetStatusResult> {
+  if (!isNativeAndroid()) {
+    return { widgetCount: 0, pinSupported: false, completedIds: [] };
+  }
+  try {
+    return await ScheduleWidget.getWidgetStatus({ consumeCompleted });
+  } catch {
+    return { widgetCount: 0, pinSupported: false, completedIds: [] };
   }
 }

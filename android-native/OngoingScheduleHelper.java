@@ -15,6 +15,14 @@ public class OngoingScheduleHelper {
     private static final String CHANNEL_ID = "rhythm_ongoing_lockscreen";
     private static final int NOTIFICATION_ID = 9051;
 
+    public static void showOrUpdateIfEnabled(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(
+                ScheduleWidgetPlugin.PREFS_NAME, Context.MODE_PRIVATE);
+        if (prefs.getBoolean("ongoingEnabled", true)) {
+            showOrUpdate(context);
+        }
+    }
+
     public static void showOrUpdate(Context context) {
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
@@ -31,28 +39,17 @@ public class OngoingScheduleHelper {
             nm.createNotificationChannel(channel);
         }
 
-        SharedPreferences prefs = context.getSharedPreferences(
-                ScheduleWidgetPlugin.PREFS_NAME, Context.MODE_PRIVATE);
+        TodayScheduleWidget.LiveSnapshot snap = TodayScheduleWidget.computeLiveSnapshot(context);
 
-        String currentTitle = prefs.getString("currentTitle", "打开朝夕智排查看今日计划");
-        String currentTimeRange = prefs.getString("currentTimeRange", "");
-        String nextTitle = prefs.getString("nextTitle", "");
-        String nextTime = prefs.getString("nextTime", "");
-        int overdueCount = prefs.getInt("overdueCount", 0);
-        int doneCount = prefs.getInt("doneCount", 0);
-        int totalCount = prefs.getInt("totalCount", 0);
-
-        String title = (overdueCount > 0 ? "[待补" + overdueCount + "项] " : "此刻：") + currentTitle;
+        String title = (snap.overdueCount > 0 ? "[漏做" + snap.overdueCount + "项] " : snap.headerLabel + "：")
+                + snap.currentTitle;
         StringBuilder body = new StringBuilder();
-        if (!currentTimeRange.isEmpty()) {
-            body.append(currentTimeRange);
+        if (snap.currentTimeRange != null && !snap.currentTimeRange.isEmpty()) {
+            body.append(snap.currentTimeRange);
         }
-        if (!nextTitle.isEmpty()) {
-            if (body.length() > 0) body.append("  |  ");
-            body.append("下一项 ").append(nextTime).append(" ").append(nextTitle);
-        }
-        if (totalCount > 0) {
-            body.append("  (").append(doneCount).append("/").append(totalCount).append(")");
+        if (snap.totalCount > 0) {
+            if (body.length() > 0) body.append(" · ");
+            body.append(snap.doneCount).append("/").append(snap.totalCount);
         }
 
         Intent launchIntent = new Intent(context, MainActivity.class);

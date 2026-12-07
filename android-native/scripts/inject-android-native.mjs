@@ -25,7 +25,14 @@ for (const javaFile of [
 for (const [sub, file] of [
   ['layout', 'widget_today_schedule.xml'],
   ['xml', 'widget_today_schedule_info.xml'],
-  ['drawable', 'widget_bg.xml'],
+  ['drawable', 'widget_bg_paper.xml'],
+  ['drawable', 'widget_bg_porcelain.xml'],
+  ['drawable', 'widget_bg_matcha.xml'],
+  ['drawable', 'widget_bg_lavender.xml'],
+  ['drawable', 'widget_bg_ocean.xml'],
+  ['drawable', 'widget_bg_amber.xml'],
+  ['drawable', 'widget_pill_bg.xml'],
+  ['drawable', 'widget_warn_bg.xml'],
   ['drawable', 'ic_stat_rhythm.xml'],
 ]) {
   const targetDir = path.join(resDir, sub);
@@ -70,22 +77,28 @@ for (const perm of permissions) {
   }
 }
 
-if (!manifest.includes('TodayScheduleWidget')) {
-  const widgetReceiver = `
-        <receiver
+const widgetReceiver = `        <receiver
             android:name=".TodayScheduleWidget"
             android:exported="true"
-            android:label="朝夕智排 · 此刻焦点">
+            android:label="朝夕智排 · 桌面提醒">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.rhythmai.smartschedule.ACTION_WIDGET_REFRESH" />
+                <action android:name="com.rhythmai.smartschedule.ACTION_COMPLETE_TASK" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_today_schedule_info" />
-        </receiver>
-    </application>`;
-  manifest = manifest.replace('</application>', widgetReceiver);
+        </receiver>`;
+
+if (manifest.includes('TodayScheduleWidget')) {
+  manifest = manifest.replace(/<receiver[\s\S]*?TodayScheduleWidget[\s\S]*?<\/receiver>/, widgetReceiver.trim());
+} else {
+  manifest = manifest.replace('</application>', `\n${widgetReceiver}\n    </application>`);
 }
 
 fs.writeFileSync(manifestPath, manifest, 'utf8');
-console.log('[inject-android-native] 已成功注入 Android 桌面小组件、锁屏常驻通知插件与通知权限！');
+console.log('[inject-android-native] 已成功注入 Android 桌面交互小部件（支持一键添加、主题联动、自动翻页与桌面打卡）！');

@@ -9,7 +9,10 @@ import { ThemeSheet } from './components/ThemeSheet';
 import { TimelineView } from './components/TimelineView';
 import { generateScheduleWithAI, rescheduleWithAI } from './lib/aiService';
 import { generateCircadianPlan, rescheduleRemainingCircadian } from './lib/circadian';
-import { syncNativeWidgetAndLockscreen } from './lib/nativeBridge';
+import {
+  fetchWidgetStatus,
+  syncNativeWidgetAndLockscreen,
+} from './lib/nativeBridge';
 import {
   checkWebNotifications,
   scheduleNativeReminders,
@@ -34,6 +37,7 @@ import {
 import {
   applyThemeToDocument,
   loadThemePreference,
+  resolveActiveTheme,
   saveThemePreference,
   type ThemePreference,
 } from './lib/themes';
@@ -66,6 +70,7 @@ export function App() {
   const [showOnboarding, setShowOnboarding] = useState<boolean>(() => !loadSurveyPrefs()?.completed);
   const [themePref, setThemePref] = useState<ThemePreference>(() => loadThemePreference());
   const [themeSheetOpen, setThemeSheetOpen] = useState(false);
+  const [widgetCount, setWidgetCount] = useState(0);
 
   const [sleepRecords, setSleepRecords] = useState<SleepRecord[]>(() => loadSleepRecords());
   const [habits, setHabits] = useState<HabitTemplate[]>(() => loadHabits());
@@ -143,14 +148,62 @@ export function App() {
     return () => window.clearInterval(timer);
   }, []);
 
+  const pullWidgetCompletions = useCallback(async () => {
+    const status = await fetchWidgetStatus(true);
+    setWidgetCount(status.widgetCount);
+    if (status.completedIds.length > 0) {
+      const doneSet = new Set(status.completedIds);
+      setDayPlans((prev) => {
+        const current = prev[today];
+        if (!current) return prev;
+        let changed = false;
+        const nextItems = current.items.map((item) => {
+          if (doneSet.has(item.id) && item.status !== 'done') {
+            changed = true;
+            return { ...item, status: 'done' as const, completedAt: new Date().toISOString() };
+          }
+          return item;
+        });
+        if (!changed) return prev;
+        const nextMap = {
+          ...prev,
+          [today]: { ...current, updatedAt: new Date().toISOString(), items: nextItems },
+        };
+        saveDayPlans(nextMap);
+        return nextMap;
+      });
+    }
+  }, [today]);
+
+  useEffect(() => {
+    void pullWidgetCompletions();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void pullWidgetCompletions();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, [pullWidgetCompletions]);
+
   // Sync reminders & Android widget/lockscreen card
   useEffect(() => {
-    void syncNativeWidgetAndLockscreen(todayPlan, nowMinutes, notifPrefs.ongoingLockScreenCard);
+    const activeTheme = resolveActiveTheme(themePref);
+    void syncNativeWidgetAndLockscreen(
+      todayPlan,
+      nowMinutes,
+      notifPrefs.ongoingLockScreenCard,
+      activeTheme
+    );
     const alert = checkWebNotifications(todayPlan, nowMinutes, notifPrefs);
     if (alert) {
       setInAppAlert(alert);
     }
-  }, [todayPlan, nowMinutes, notifPrefs]);
+  }, [todayPlan, nowMinutes, notifPrefs, themePref]);
 
   useEffect(() => {
     void scheduleNativeReminders(todayPlan, notifPrefs);
@@ -627,12 +680,16 @@ export function App() {
               aiConfig={aiConfig}
               notifPrefs={notifPrefs}
               themePref={themePref}
+              widgetCount={widgetCount}
               onChangeTheme={handleSelectTheme}
               onChangeHabits={handleHabitsChange}
               onChangeAIConfig={handleAIConfigChange}
               onChangeNotifPrefs={handleNotifPrefsChange}
               onDataImported={handleReloadAll}
               onRestartSurvey={() => setShowOnboarding(true)}
+              onWidgetPinned={() => {
+                window.setTimeout(() => void pullWidgetCompletions(), 1500);
+              }}
             />
           )}
         </main>

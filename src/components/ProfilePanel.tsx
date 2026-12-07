@@ -9,6 +9,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  LayoutGrid,
   ListChecks,
   Loader2,
   Palette,
@@ -18,7 +19,10 @@ import {
 } from 'lucide-react';
 import { testAIConnection, testVisionConnection } from '../lib/aiService';
 import { CATEGORY_META } from '../lib/circadian';
-import { isNativeAndroid } from '../lib/nativeBridge';
+import {
+  isNativeAndroid,
+  requestPinDesktopWidget,
+} from '../lib/nativeBridge';
 import {
   getWebNotificationStatus,
   requestNotificationPermission,
@@ -35,12 +39,14 @@ interface ProfilePanelProps {
   aiConfig: AIConfig;
   notifPrefs: NotificationPrefs;
   themePref: ThemePreference;
+  widgetCount: number;
   onChangeTheme: (pref: ThemePreference) => void;
   onChangeHabits: (habits: HabitTemplate[]) => void;
   onChangeAIConfig: (config: AIConfig) => void;
   onChangeNotifPrefs: (prefs: NotificationPrefs) => void;
   onDataImported: () => void;
   onRestartSurvey: () => void;
+  onWidgetPinned: () => void;
 }
 
 const PROVIDERS = Object.keys(AI_PROVIDER_PRESETS) as AIProviderPreset[];
@@ -50,12 +56,14 @@ export function ProfilePanel({
   aiConfig,
   notifPrefs,
   themePref,
+  widgetCount,
   onChangeTheme,
   onChangeHabits,
   onChangeAIConfig,
   onChangeNotifPrefs,
   onDataImported,
   onRestartSurvey,
+  onWidgetPinned,
 }: ProfilePanelProps) {
   const [openSection, setOpenSection] = useState<'habits' | 'ai' | 'devices' | null>(null);
   const [deviceTab, setDeviceTab] = useState<'android' | 'ios' | 'desktop'>('android');
@@ -70,6 +78,7 @@ export function ProfilePanel({
   const [testing, setTesting] = useState<'text' | 'vision' | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [notifMsg, setNotifMsg] = useState<string | null>(null);
+  const [widgetMsg, setWidgetMsg] = useState<string | null>(null);
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
 
@@ -142,6 +151,20 @@ export function ProfilePanel({
       setNotifMsg('当前浏览器不支持系统通知，添加到主屏幕或使用 Android 客户端可获得原生提醒。');
     } else {
       setNotifMsg('通知权限未开启，请在手机系统设置中允许通知。');
+    }
+  };
+
+  const handlePinWidget = async () => {
+    if (!isNativeAndroid()) {
+      setWidgetMsg('桌面小部件需安装 Android APK 客户端后一键创建；iPhone 可在 Safari 点「添加到主屏幕」。');
+      return;
+    }
+    const res = await requestPinDesktopWidget();
+    onWidgetPinned();
+    if (res.requested) {
+      setWidgetMsg('已呼出系统添加确认框，请点「添加」放到桌面！若未弹窗，可在桌面双指捏合 → 添加小部件 → 底部「安卓小部件」找到「朝夕智排」。');
+    } else {
+      setWidgetMsg('当前桌面限制应用内直推小部件：请返回手机桌面双指捏合 → 添加小部件 → 滑到底部点「安卓小部件」→ 选择「朝夕智排」。');
     }
   };
 
@@ -251,6 +274,61 @@ export function ProfilePanel({
             );
           })}
         </div>
+      </div>
+
+      {/* 0.5 Desktop Widget Creation Card */}
+      <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-text)]">
+              <LayoutGrid className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-[var(--text)]">桌面提醒小部件</h2>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                {widgetCount > 0
+                  ? `已放桌面 (${widgetCount} 个) · 自动随时间翻转并支持桌面打卡`
+                  : '放桌面实时提醒当前任务、漏做告警，点一下直接打卡'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handlePinWidget}
+            className="shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold active:scale-95"
+            style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+          >
+            添加到桌面
+          </button>
+        </div>
+
+        {/* Live miniature preview matching current theme */}
+        <div
+          className="mt-3 rounded-2xl border p-3"
+          style={{ background: 'var(--hero-bg)', borderColor: 'var(--hero-border)' }}
+        >
+          <div className="flex items-center justify-between text-[10px]">
+            <span className="font-semibold text-[var(--accent-text)]">正在进行</span>
+            <span className="rounded-full bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[var(--text-muted)]">
+              3/7
+            </span>
+          </div>
+          <div className="mt-1.5 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="truncate text-xs font-bold text-[var(--hero-text)]">上午深度专注块</p>
+              <p className="font-mono text-[10px] text-[var(--hero-muted)]">09:00 – 10:30 · 还剩 35 分钟</p>
+            </div>
+            <span className="shrink-0 rounded-xl bg-[var(--surface-2)] px-2.5 py-1 text-[10px] font-bold text-[var(--hero-text)]">
+              ✓ 完成
+            </span>
+          </div>
+        </div>
+
+        {widgetMsg && (
+          <p className="mt-2.5 rounded-xl bg-[var(--accent-soft)] px-3 py-2 text-xs leading-relaxed text-[var(--accent-text)]">
+            {widgetMsg}
+          </p>
+        )}
       </div>
 
       {/* 1. My Rhythm & Habits Summary */}
