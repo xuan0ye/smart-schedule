@@ -1,9 +1,18 @@
 import { AlertCircle, Check, FastForward, Play, RefreshCw } from 'lucide-react';
 import { CATEGORY_META } from '../lib/circadian';
 import { formatDuration, timeToMinutes } from '../lib/time';
+import type { WeatherScene } from '../lib/weather';
 import type { DayPlan, ScheduleItem } from '../types/schedule';
+import { WEATHER_CARD_BG, WeatherAtmosphere } from './WeatherAtmosphere';
+
+const heroPill = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold text-white backdrop-blur-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white';
+const primaryPill = `${heroPill} border border-white/30 bg-emerald-500/85 bg-linear-to-b from-emerald-950/50 to-emerald-950/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_8px_20px_-6px_rgba(16,185,129,0.55)]`;
+const secondaryPill = `${heroPill} border border-white/25 bg-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.35)]`;
 
 interface NowFocusCardProps {
+  weatherScene: WeatherScene;
+  weatherBadgeText: string;
+  onOpenWeatherSheet: () => void;
   plan?: DayPlan;
   nowMinutes: number;
   nowTimeStr: string;
@@ -16,6 +25,9 @@ interface NowFocusCardProps {
 }
 
 export function NowFocusCard({
+  weatherScene,
+  weatherBadgeText,
+  onOpenWeatherSheet,
   plan,
   nowMinutes,
   nowTimeStr,
@@ -26,30 +38,7 @@ export function NowFocusCard({
   onReschedule,
   onGoSleepTab,
 }: NowFocusCardProps) {
-  if (!plan || plan.items.length === 0) {
-    return (
-      <div className="liquid-hero rounded-[28px] p-5">
-        <div className="flex items-center justify-between text-xs text-[var(--hero-muted)]">
-          <span>今日尚未排程</span>
-          <span className="font-mono">{nowTimeStr}</span>
-        </div>
-        <h2 className="mt-2.5 text-lg font-bold tracking-tight text-[var(--hero-text)]">
-          先记一下昨晚的睡眠吧
-        </h2>
-        <p className="mt-1.5 text-xs leading-relaxed text-[var(--hero-muted)]">
-          上传任意手表或手环睡眠截图，或随手点一下起床时间，立即生成今天的节奏安排。
-        </p>
-        <button
-          onClick={onGoSleepTab}
-          className="liquid-btn-primary mt-4 w-full rounded-2xl px-4 py-3 text-xs font-semibold"
-        >
-          去记录睡眠
-        </button>
-      </div>
-    );
-  }
-
-  const activeItems = plan.items.filter((i) => i.status !== 'skipped');
+  const activeItems = plan?.items.filter((i) => i.status !== 'skipped') ?? [];
   const doneCount = activeItems.filter((i) => i.status === 'done').length;
   const totalCount = activeItems.length;
 
@@ -140,96 +129,112 @@ export function NowFocusCard({
         </div>
       )}
 
-      {/* Liquid Glass Hero Focus Card */}
-      <div className="liquid-hero rounded-[28px] p-5">
-        <div className="flex items-center justify-between text-xs">
-          <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--accent-text)]">
-            <span
-              className={`h-2 w-2 rounded-full ${isCurrentActive ? 'animate-pulse' : ''}`}
-              style={{ backgroundColor: isCurrentActive ? 'var(--success)' : 'var(--accent)' }}
-            />
-            {isCurrentActive ? '正在进行' : focusItem ? '下一项' : '今日完成'}
-          </span>
-          <div className="flex items-center gap-2 font-mono text-[11px] text-[var(--hero-muted)]">
-            <span>{nowTimeStr}</span>
-            <span className="liquid-chip rounded-full px-2.5 py-0.5 text-[10px] font-semibold">
-              {doneCount}/{totalCount}
-            </span>
-          </div>
-        </div>
+      <section
+        className="relative isolate overflow-hidden rounded-[28px] border border-white/10 border-t-white/20 p-4 text-white shadow-[0_12px_32px_-14px_rgba(2,6,23,0.65)] sm:p-5"
+        style={{ background: WEATHER_CARD_BG[weatherScene] }}
+      >
+        <WeatherAtmosphere scene={weatherScene} />
+        <div className="relative z-10">
+          <button
+            type="button"
+            onClick={onOpenWeatherSheet}
+            aria-haspopup="dialog"
+            aria-label={`天气设置，${weatherBadgeText}`}
+            className={`${secondaryPill} max-w-[calc(100%-4.5rem)]`}
+          >
+            <span className="truncate">{weatherBadgeText}</span>
+          </button>
 
-        {focusItem ? (
-          <>
-            <h2 className="mt-3 text-[19px] font-bold leading-snug tracking-tight text-[var(--hero-text)]">
-              <span className="mr-1.5">{meta?.emoji}</span>
-              {focusItem.title}
-            </h2>
-
-            <div className="mt-1.5 flex items-center gap-2 text-xs text-[var(--hero-muted)]">
-              <span className="font-mono font-medium text-[var(--text-secondary)]">
-                {focusItem.startTime} – {focusItem.endTime}
-              </span>
-              <span>·</span>
-              <span className="font-semibold text-[var(--accent-text)]">{timeBadge}</span>
-            </div>
-
-            <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-[var(--hero-muted)]">
-              {focusItem.reason}
-            </p>
-
-            {isCurrentActive && (
-              <div
-                className="mt-3.5 h-1.5 w-full overflow-hidden rounded-full"
-                style={{ backgroundColor: 'var(--hero-track)' }}
-              >
-                <div
-                  className="h-full rounded-full transition-all duration-500"
-                  style={{ width: `${taskProgress}%`, backgroundColor: 'var(--hero-bar)' }}
-                />
-              </div>
-            )}
-
-            <div className="mt-4 flex items-center gap-2">
-              <button
-                onClick={() => onComplete(focusItem.id)}
-                className="liquid-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-full px-4 py-2.5 text-xs font-semibold"
-              >
-                <Check className="h-4 w-4 stroke-[2.5]" />
-                完成了
-              </button>
-              {focusItem.status === 'pending' && (
-                <button
-                  onClick={() => onStart(focusItem.id)}
-                  className="liquid-btn inline-flex items-center justify-center gap-1 rounded-full px-4 py-2.5 text-xs font-semibold"
-                >
-                  <Play className="h-3.5 w-3.5" />
-                  开始
-                </button>
+          <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+              {focusItem && (
+                <span className={`h-2 w-2 rounded-full ${isCurrentActive ? 'bg-emerald-300 motion-safe:animate-pulse' : 'bg-sky-200'}`} />
               )}
-              <button
-                onClick={() => onSnooze(focusItem.id, 15)}
-                className="liquid-btn inline-flex items-center justify-center gap-1 rounded-full px-3.5 py-2.5 text-xs font-semibold"
-                title="推迟 15 分钟"
-              >
-                <FastForward className="h-3.5 w-3.5" />
-                +15m
-              </button>
+              {isCurrentActive ? '正在进行'
+                : focusItem ? (nextItem ? '下一项' : '已过时间')
+                : plan?.items.length ? '今日完成' : '今日尚未排程'}
+            </span>
+            <div className="inline-flex shrink-0 items-center gap-2 rounded-full bg-slate-950/50 px-2.5 py-1 font-mono text-[11px] font-semibold">
+              <span>{nowTimeStr}</span>
+              {plan && plan.items.length > 0 && <span>{doneCount}/{totalCount}</span>}
             </div>
-          </>
-        ) : (
-          <div className="mt-3 py-1">
-            <h2 className="text-lg font-bold text-[var(--hero-text)]">今天的安排都完成啦</h2>
-            <p className="mt-1 text-xs text-[var(--hero-muted)]">
-              争取 {plan.targetBedTime} 前放下手机休息，明天继续保持舒服的节奏。
-            </p>
           </div>
-        )}
 
-        <div className="mt-4 flex items-center justify-between border-t border-[var(--border)] pt-3 text-[11px] text-[var(--hero-muted)]">
-          <span>咖啡因截止 {plan.caffeineCutoffTime}</span>
-          <span>目标入睡 {plan.targetBedTime}</span>
+          {focusItem ? (
+            <>
+              <h2 className="mt-2 break-words text-[19px] font-bold leading-snug tracking-tight">
+                <span className="mr-1.5">{meta?.emoji}</span>
+                {focusItem.title}
+              </h2>
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-white/95">
+                <span className="font-mono font-medium">
+                  {focusItem.startTime} – {focusItem.endTime}
+                </span>
+                <span>·</span>
+                <span className="font-semibold">{timeBadge}</span>
+              </div>
+              <p className="mt-2 line-clamp-2 break-words text-xs leading-relaxed text-white/95">{focusItem.reason}</p>
+              {isCurrentActive && (
+                <div className="mt-3.5 h-1.5 w-full overflow-hidden rounded-full bg-white/20">
+                  <div
+                    className="h-full rounded-full bg-emerald-300 motion-safe:transition-all motion-safe:duration-500"
+                    style={{ width: `${taskProgress}%` }}
+                  />
+                </div>
+              )}
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onComplete(focusItem.id)}
+                  className={`${primaryPill} flex-1 whitespace-nowrap`}
+                >
+                  <Check className="h-4 w-4 shrink-0 stroke-[2.5]" />
+                  完成了
+                </button>
+                {focusItem.status === 'pending' && (
+                  <button type="button" onClick={() => onStart(focusItem.id)} className={secondaryPill}>
+                    <Play className="h-3.5 w-3.5" />
+                    开始
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onSnooze(focusItem.id, 15)}
+                  className={secondaryPill}
+                  aria-label="推迟 15 分钟"
+                >
+                  <FastForward className="h-3.5 w-3.5" />
+                  +15m
+                </button>
+              </div>
+            </>
+          ) : plan && plan.items.length > 0 ? (
+            <div className="mt-3 py-1">
+              <h2 className="text-lg font-bold">今天的安排都完成啦</h2>
+              <p className="mt-1 text-xs text-white/95">
+                争取 {plan.targetBedTime} 前放下手机休息，明天继续保持舒服的节奏。
+              </p>
+            </div>
+          ) : (
+            <>
+              <h2 className="mt-2.5 text-lg font-bold tracking-tight">先记一下昨晚的睡眠吧</h2>
+              <p className="mt-1.5 text-xs leading-relaxed text-white/95">
+                上传任意手表或手环睡眠截图，或随手点一下起床时间，立即生成今天的节奏安排。
+              </p>
+              <button type="button" onClick={onGoSleepTab} className={`${primaryPill} mt-4 w-full`}>
+                去记录睡眠
+              </button>
+            </>
+          )}
+
+          {plan && plan.items.length > 0 && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-white/20 pt-3 text-[11px] text-white/95">
+              <span>咖啡因截止 {plan.caffeineCutoffTime}</span>
+              <span>目标入睡 {plan.targetBedTime}</span>
+            </div>
+          )}
         </div>
-      </div>
+      </section>
     </div>
   );
 }

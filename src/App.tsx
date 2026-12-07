@@ -7,6 +7,7 @@ import { SleepPanel } from './components/SleepPanel';
 import { TaskEditModal } from './components/TaskEditModal';
 import { ThemeSheet } from './components/ThemeSheet';
 import { TimelineView } from './components/TimelineView';
+import { WeatherSheet } from './components/WeatherSheet';
 import { generateScheduleWithAI, rescheduleWithAI } from './lib/aiService';
 import { generateCircadianPlan, rescheduleRemainingCircadian } from './lib/circadian';
 import {
@@ -56,6 +57,17 @@ import {
   minutesToTime,
   timeToMinutes,
 } from './lib/time';
+import {
+  fetchLocalWeather,
+  loadCachedWeather,
+  loadWeatherPrefs,
+  resolveDisplayedScene,
+  saveWeatherPrefs,
+  weatherForCity,
+  WEATHER_REFRESH_INTERVAL_MS,
+  WEATHER_SCENE_EMOJI,
+  type WeatherCity,
+} from './lib/weather';
 import type {
   AIConfig,
   DayPlan,
@@ -80,6 +92,13 @@ export function App() {
   const [wallpaper, setWallpaper] = useState<WallpaperConfig>(() => loadWallpaperConfig());
   const [themeSheetOpen, setThemeSheetOpen] = useState(false);
   const [widgetCount, setWidgetCount] = useState(0);
+  const [weatherPrefs, setWeatherPrefs] = useState(loadWeatherPrefs);
+  const [weather, setWeather] = useState(loadCachedWeather);
+  const [weatherSheetOpen, setWeatherSheetOpen] = useState(false);
+  const [weatherLoading, setWeatherLoading] = useState(false);
+  const [weatherUnavailable, setWeatherUnavailable] = useState(false);
+  const [weatherRefreshCount, setWeatherRefreshCount] = useState(0);
+  const { customCity } = weatherPrefs;
 
   const [sleepRecords, setSleepRecords] = useState<SleepRecord[]>(() => loadSleepRecords());
   const [habits, setHabits] = useState<HabitTemplate[]>(() => loadHabits());
@@ -116,6 +135,14 @@ export function App() {
 
   const todayPlan = dayPlans[today];
   const hasAIKey = Boolean(aiConfig.apiKey.trim());
+  const localWeather = weatherForCity(weather, customCity);
+  const weatherDisplay = resolveDisplayedScene(localWeather, weatherPrefs.override);
+  const weatherBadgeText = [
+    WEATHER_SCENE_EMOJI[weatherDisplay.scene],
+    weatherDisplay.label,
+    weatherDisplay.tempText,
+    localWeather?.city ?? customCity?.name,
+  ].filter(Boolean).join(' ');
 
   const showToast = useCallback((text: string, kind: 'info' | 'warn' = 'info') => {
     setToast({ kind, text });
@@ -184,6 +211,62 @@ export function App() {
     const meta = THEMES.find((t) => t.id === active);
     applyWallpaperToDocument(cleared, Boolean(meta?.isDark));
     showToast('已恢复纯色主题背景');
+  };
+
+  useEffect(() => {
+    saveWeatherPrefs(weatherPrefs);
+  }, [weatherPrefs]);
+
+  useEffect(() => {
+    if (showOnboarding) return;
+
+    const controller = new AbortController();
+    let pending = false;
+    let nextRefreshAt = 0;
+    const refresh = async (forceRefresh = false) => {
+      if (pending) return;
+      pending = true;
+      const startedAt = Date.now();
+      nextRefreshAt = startedAt + WEATHER_REFRESH_INTERVAL_MS;
+      setWeatherLoading(true);
+      try {
+        const data = await fetchLocalWeather({ customCity, override: 'auto' }, forceRefresh, controller.signal);
+        if (!controller.signal.aborted) {
+          setWeather(data);
+          const updatedAt = data ? Date.parse(data.updatedAt) : 0;
+          const available = Date.now() - updatedAt < WEATHER_REFRESH_INTERVAL_MS &&
+            (!forceRefresh || updatedAt >= startedAt);
+          setWeatherUnavailable(!available);
+          if (available) nextRefreshAt = updatedAt + WEATHER_REFRESH_INTERVAL_MS;
+        }
+      } catch {
+        if (!controller.signal.aborted) setWeatherUnavailable(true);
+      } finally {
+        pending = false;
+        if (!controller.signal.aborted) setWeatherLoading(false);
+      }
+    };
+
+    const refreshIfDue = () => {
+      if (document.visibilityState === 'visible' && Date.now() >= nextRefreshAt) {
+        void refresh();
+      }
+    };
+
+    void refresh(weatherRefreshCount > 0);
+    const timer = window.setInterval(refreshIfDue, 60_000);
+    document.addEventListener('visibilitychange', refreshIfDue);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshIfDue);
+    };
+  }, [customCity, showOnboarding, weatherRefreshCount]);
+
+  const selectWeatherCity = (city: WeatherCity | undefined) => {
+    setWeatherUnavailable(false);
+    setWeatherRefreshCount(0);
+    setWeatherPrefs((prefs) => ({ ...prefs, customCity: city }));
   };
 
   // Live clock every 15s
@@ -714,6 +797,9 @@ export function App() {
                 plan={todayPlan}
                 nowMinutes={nowMinutes}
                 nowTimeStr={nowTimeStr}
+                weatherScene={weatherDisplay.scene}
+                weatherBadgeText={weatherBadgeText}
+                onOpenWeatherSheet={() => setWeatherSheetOpen(true)}
                 isRescheduling={isRescheduling}
                 onComplete={handleToggleDone}
                 onStart={handleStartTask}
@@ -835,6 +921,23 @@ export function App() {
           onClearWallpaper={handleClearWallpaper}
           onClose={() => setThemeSheetOpen(false)}
         />
+
+        {weatherSheetOpen && (
+          <WeatherSheet
+            weather={localWeather}
+            weatherLabel={resolveDisplayedScene(localWeather, 'auto').label}
+            prefs={weatherPrefs}
+            loading={weatherLoading}
+            unavailable={weatherUnavailable}
+            onSelectOverride={(override) => {
+              setWeatherPrefs((prefs) => ({ ...prefs, override }));
+              setWeatherSheetOpen(false);
+            }}
+            onSelectCity={selectWeatherCity}
+            onRefresh={() => setWeatherRefreshCount((count) => count + 1)}
+            onClose={() => setWeatherSheetOpen(false)}
+          />
+        )}
       </div>
     </div>
   );

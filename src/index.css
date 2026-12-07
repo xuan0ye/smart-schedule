@@ -424,6 +424,125 @@
     0 4px 12px -4px color-mix(in srgb, var(--accent) 48%, transparent);
 }
 
+/* Live Weather Atmosphere Animations (60fps GPU-accelerated) */
+.wx-atmosphere {
+  container-type: size;
+}
+
+@keyframes wx-rain-fall {
+  0% {
+    transform: translate3d(8px, -24px, 0) rotate(12deg);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.7;
+  }
+  90% {
+    opacity: 0.6;
+  }
+  100% {
+    transform: translate3d(-26px, calc(100cqh + 24px), 0) rotate(12deg);
+    opacity: 0;
+  }
+}
+
+@keyframes wx-twinkle {
+  0%, 100% {
+    opacity: 0.25;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.25);
+  }
+}
+
+@keyframes wx-float {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes wx-sun-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes wx-cloud-drift {
+  0%, 100% {
+    transform: translateX(0px);
+  }
+  50% {
+    transform: translateX(18px);
+  }
+}
+
+@keyframes wx-snow-fall {
+  0% {
+    transform: translate3d(0, -10px, 0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(18px, calc(100cqh + 16px), 0);
+    opacity: 0;
+  }
+}
+
+.wx-raindrop {
+  animation: wx-rain-fall 0.85s linear infinite;
+}
+
+.wx-twinkle {
+  animation: wx-twinkle 3.2s ease-in-out infinite;
+}
+
+.wx-float {
+  animation: wx-float 4.5s ease-in-out infinite;
+}
+
+.wx-sun-spin {
+  animation: wx-sun-spin 28s linear infinite;
+}
+
+.wx-cloud-drift {
+  animation: wx-cloud-drift 10s ease-in-out infinite;
+}
+
+.wx-snow {
+  animation: wx-snow-fall 4.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wx-raindrop,
+  .wx-twinkle,
+  .wx-float,
+  .wx-sun-spin,
+  .wx-cloud-drift,
+  .wx-snow {
+    animation: none;
+  }
+
+  .wx-raindrop,
+  .wx-snow {
+    top: 30%;
+  }
+
+  .wx-raindrop:nth-child(even),
+  .wx-snow:nth-child(even) {
+    top: 55%;
+  }
+}
+
 .pb-safe {
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }

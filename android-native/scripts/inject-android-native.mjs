@@ -15,6 +15,7 @@ if (!fs.existsSync(androidAppMain)) {
 fs.mkdirSync(pkgDir, { recursive: true });
 for (const javaFile of [
   'ScheduleWidgetPlugin.java',
+  'WeatherLocationPlugin.java',
   'TodayScheduleWidget.java',
   'OngoingScheduleHelper.java',
 ]) {
@@ -40,7 +41,7 @@ for (const [sub, file] of [
   fs.copyFileSync(path.join(nativeSrc, 'res', sub, file), path.join(targetDir, file));
 }
 
-// Register ScheduleWidgetPlugin in MainActivity.java
+// Register app plugins in MainActivity.java
 const mainActivityPath = path.join(pkgDir, 'MainActivity.java');
 const mainActivityCode = `package com.rhythmai.smartschedule;
 
@@ -51,6 +52,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(ScheduleWidgetPlugin.class);
+        registerPlugin(WeatherLocationPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }
@@ -66,6 +68,7 @@ const permissions = [
   'android.permission.SCHEDULE_EXACT_ALARM',
   'android.permission.RECEIVE_BOOT_COMPLETED',
   'android.permission.WAKE_LOCK',
+  'android.permission.ACCESS_COARSE_LOCATION',
 ];
 
 for (const perm of permissions) {
