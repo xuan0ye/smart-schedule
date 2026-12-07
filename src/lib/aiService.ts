@@ -30,9 +30,12 @@ const VALID_CATEGORIES: TaskCategory[] = [
   'custom',
 ];
 
-function extractJsonBlock(rawText: string): string {
-  // Strip <think>...</think> reasoning blocks emitted by Qwen3/DeepSeek-R1/thinking models
-  const cleaned = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+export function extractJsonBlock(rawText: string): string {
+  // Strip <think>...</think> reasoning blocks emitted by Qwen3 / DeepSeek thinking models
+  const cleaned = rawText
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think>[\s\S]*$/gi, '')
+    .trim();
   const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenced && fenced[1]) return fenced[1].trim();
   const firstBrace = cleaned.indexOf('{');
@@ -40,7 +43,53 @@ function extractJsonBlock(rawText: string): string {
   if (firstBrace !== -1 && lastBrace > firstBrace) {
     return cleaned.slice(firstBrace, lastBrace + 1);
   }
+  if (firstBrace !== -1) {
+    return cleaned.slice(firstBrace);
+  }
   return cleaned;
+}
+
+export function parseSleepJsonRobust(rawText: string): Partial<ParsedSleepResult> {
+  const candidate = extractJsonBlock(rawText);
+  if (candidate) {
+    try {
+      return JSON.parse(candidate) as Partial<ParsedSleepResult>;
+    } catch {
+      // Try repairing slightly truncated JSON (missing closing brace)
+      const repaired = candidate.replace(/,\s*$/, '') + '}';
+      try {
+        return JSON.parse(repaired) as Partial<ParsedSleepResult>;
+      } catch {
+        // Fall through to regex field extraction
+      }
+    }
+  }
+
+  // Regex fallback if model returned prose or truncated JSON
+  const bedMatch = rawText.match(/"?bedTime"?\s*[:：]\s*"?(\d{1,2}:\d{2})"?/i);
+  const wakeMatch = rawText.match(/"?wakeTime"?\s*[:：]\s*"?(\d{1,2}:\d{2})"?/i);
+  const durMatch = rawText.match(/"?durationMinutes"?\s*[:：]\s*(\d{2,3})/i);
+  const scoreMatch = rawText.match(/"?qualityScore"?\s*[:：]\s*(\d{1,3})/i);
+  const deepMatch = rawText.match(/"?deepSleepMinutes"?\s*[:：]\s*(\d{1,3})/i);
+  const summaryMatch = rawText.match(/"?summary"?\s*[:：]\s*"([^"]+)"/i);
+
+  if (bedMatch || wakeMatch) {
+    return {
+      bedTime: bedMatch?.[1],
+      wakeTime: wakeMatch?.[1],
+      durationMinutes: durMatch ? Number.parseInt(durMatch[1], 10) : undefined,
+      qualityScore: scoreMatch ? Number.parseInt(scoreMatch[1], 10) : undefined,
+      deepSleepMinutes: deepMatch ? Number.parseInt(deepMatch[1], 10) : undefined,
+      summary: summaryMatch?.[1],
+    };
+  }
+
+  const preview = rawText.replace(/\s+/g, ' ').trim().slice(0, 140);
+  throw new Error(
+    preview
+      ? `模型未返回可识别的睡眠 JSON（返回内容：${preview}）`
+      : '模型返回内容为空（可能思考字数超限或接口超时），请重试或切换非思考型视觉模型'
+  );
 }
 
 function normalizeHHMM(val: unknown, fallback: string): string {
@@ -108,21 +157,44 @@ async function callOpenAICompatible(params: {
     window.clearTimeout(timeoutId);
   }
 
+  const rawBody = await response.text().catch(() => '');
+
   if (!response.ok) {
-    const errText = await response.text().catch(() => '');
-    throw new Error(`接口返回 ${response.status}（模型 ${params.model.trim()}）：${errText.slice(0, 260) || response.statusText}`);
+    throw new Error(`接口返回 ${response.status}（模型 ${params.model.trim()}）：${rawBody.slice(0, 260) || response.statusText}`);
   }
 
-  const data = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
+  if (!rawBody.trim()) {
+    throw new Error(`接口返回空响应（模型 ${params.model.trim()}），请稍后重试`);
+  }
+
+  let data: {
+    choices?: Array<{
+      finish_reason?: string;
+      message?: {
+        content?: string | Array<{ text?: string }>;
+        reasoning_content?: string;
+      };
+    }>;
   };
-
-  const content = data.choices?.[0]?.message?.content;
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    return content.map((part) => part.text || '').join('\n');
+  try {
+    data = JSON.parse(rawBody);
+  } catch {
+    throw new Error(`接口返回的不是合法 JSON：${rawBody.slice(0, 160)}`);
   }
-  throw new Error('模型返回内容为空，请检查模型名称与额度');
+
+  const choice = data.choices?.[0];
+  const content = choice?.message?.content;
+  if (typeof content === 'string' && content.trim()) return content;
+  if (Array.isArray(content)) {
+    const joined = content.map((part) => part.text || '').join('\n').trim();
+    if (joined) return joined;
+  }
+  if (typeof choice?.message?.reasoning_content === 'string' && choice.message.reasoning_content.trim()) {
+    return choice.message.reasoning_content;
+  }
+  throw new Error(
+    `模型（${params.model.trim()}）返回内容为空${choice?.finish_reason ? `（finish_reason=${choice.finish_reason}）` : ''}，请检查模型名或重试`
+  );
 }
 
 export async function testAIConnection(config: AIConfig): Promise<string> {
@@ -135,19 +207,37 @@ export async function testAIConnection(config: AIConfig): Promise<string> {
       { role: 'user', content: '请只回复“连接成功”四个字。' },
     ],
     temperature: 0,
-    maxTokens: 64,
+    maxTokens: 256,
   });
   return reply.replace(/<think>[\s\S]*?<\/think>/gi, '').trim().slice(0, 40) || '连接成功';
 }
 
-// Tiny 16x16 solid PNG for testing whether the configured Vision model accepts image_url
-const TEST_VISION_PNG =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGP4z8BAEmIY1TCqYfgZAACn+QH/8f1c7AAAAABJRU5ErkJggg==';
+function createValidTestPngDataUrl(): string {
+  if (typeof document !== 'undefined') {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#1F7A68';
+      ctx.fillRect(0, 0, 64, 64);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold 24px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('OK', 32, 34);
+      return canvas.toDataURL('image/png');
+    }
+  }
+  // Standard valid 1x1 PNG fallback for non-DOM test environments
+  return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+}
 
 export async function testVisionConnection(config: AIConfig): Promise<string> {
   const visionBaseUrl = (config.visionBaseUrl?.trim() || config.baseUrl).trim();
   const visionApiKey = (config.visionApiKey?.trim() || config.apiKey).trim();
   const visionModel = (config.visionModel?.trim() || config.model).trim();
+  const testImage = createValidTestPngDataUrl();
 
   const reply = await callOpenAICompatible({
     baseUrl: visionBaseUrl,
@@ -157,13 +247,13 @@ export async function testVisionConnection(config: AIConfig): Promise<string> {
       {
         role: 'user',
         content: [
-          { type: 'text', text: '这是一张测试图片。如果你能看到图片，请只回复“识图正常”四个字。' },
-          { type: 'image_url', image_url: { url: TEST_VISION_PNG } },
+          { type: 'image_url', image_url: { url: testImage } },
+          { type: 'text', text: '这是一张绿底白字测试图，请只回复图中的两个字母或“识图正常”。' },
         ],
       },
     ],
     temperature: 0,
-    maxTokens: 64,
+    maxTokens: 256,
   });
   return reply.replace(/<think>[\s\S]*?<\/think>/gi, '').trim().slice(0, 40) || '识图正常';
 }
@@ -459,10 +549,10 @@ export async function parseWatchSleepScreenshot(
       },
     ],
     temperature: 0.1,
-    maxTokens: 1024,
+    maxTokens: 4096,
   });
 
-  const parsed = JSON.parse(extractJsonBlock(raw)) as Partial<ParsedSleepResult>;
+  const parsed = parseSleepJsonRobust(raw);
   const bedTime = normalizeHHMM(parsed.bedTime, '23:30');
   const wakeTime = normalizeHHMM(parsed.wakeTime, '07:30');
   const computedDuration = computeSleepDurationMinutes(bedTime, wakeTime);
