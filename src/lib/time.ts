@@ -44,6 +44,15 @@ export function toPlanMinutes(hhmm: string, wakeTime?: string): number {
   return minutes < getCircadianDayCutoffMinutes(wakeTime) ? minutes + 1440 : minutes;
 }
 
+export function formatCircadianClock(hhmm: string, wakeTime?: string): string {
+  return (isPostMidnightTime(hhmm, wakeTime) ? '次日 ' : '') + hhmm;
+}
+
+export function shiftBedtimeMinutes(hhmm: string, deltaMinutes: number, wakeTime?: string): string {
+  const latest = 1440 + getCircadianDayCutoffMinutes(wakeTime) - 30;
+  return minutesToTime(clampMinutes(toPlanMinutes(hhmm, wakeTime) + deltaMinutes, 20 * 60, latest));
+}
+
 export function toPlanRange(startTime: string, endTime: string, wakeTime?: string): { start: number; end: number } {
   const start = toPlanMinutes(startTime, wakeTime);
   const end = toPlanMinutes(endTime, wakeTime);
@@ -69,13 +78,17 @@ export function resolveActivePlanDate(
   now: Date,
   dayPlans: Record<string, DayPlan>,
   sleepRecords: readonly SleepRecord[],
-  targetBedTime?: string
+  targetBedTime?: string,
+  bedtimeEdit?: { planDate: string; calendarDate: string }
 ): string {
   const today = getTodayDateStr(now);
   const yesterday = dateDaysFrom(today, -1);
   const plan = dayPlans[yesterday];
   if (!plan || now.getHours() * 60 + now.getMinutes() >= getCircadianDayCutoffMinutes(plan.wakeTime) ||
     sleepRecords.some((record) => record.date === today)) return today;
+
+  // Keep the schedule being edited active until the overnight window ends.
+  if (bedtimeEdit?.calendarDate === today) return bedtimeEdit.planDate;
 
   const hasUnfinishedLateTask = plan.items.some((item) =>
     (item.status === 'pending' || item.status === 'in_progress') &&
@@ -125,7 +138,7 @@ export function formatDuration(minutes: number): string {
 
 export function computeCaffeineCutoff(targetBedTime: string, hoursBeforeBed = 8, wakeTime?: string): string {
   const cutoff = toPlanMinutes(targetBedTime, wakeTime) - Math.round(hoursBeforeBed * 60);
-  return minutesToTime(clampMinutes(cutoff, 12 * 60, 18 * 60));
+  return minutesToTime(clampMinutes(cutoff, 12 * 60, 20 * 60));
 }
 
 export function formatChineseDate(dateStr: string): string {

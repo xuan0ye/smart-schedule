@@ -41,6 +41,26 @@ const clockPhrase = new RegExp(
     numeral + ')\\s*[点时](?!整?间|[0-9零〇一二两三四五六七八九十百千]*分钟)(?:\\s*(半|一刻|三刻|整|' +
     numeral + '\\s*分?(?!钟)))?)'
 );
+function readClockMatch(clock: RegExpExecArray): number | undefined {
+  const [, period, arabicHour, arabicMinute, spokenHour, spokenMinute = ''] = clock;
+  let hour = readNumber(arabicHour ?? spokenHour);
+  const minute = arabicMinute !== undefined ? Number(arabicMinute) :
+    spokenMinute === '半' ? 30 : spokenMinute === '一刻' ? 15 : spokenMinute === '三刻' ? 45 :
+    spokenMinute === '整' ? 0 : readNumber(spokenMinute.replace(/[\s分]/g, ''));
+  if (/下午|傍晚|晚上|夜里/.test(period ?? '') && hour >= 1 && hour < 12) hour += 12;
+  if (period === '中午' && hour >= 1 && hour < 6) hour += 12;
+  if (/凌晨|早上|上午/.test(period ?? '') && hour === 12) hour = 0;
+  return hour < 24 && minute < 60 ? hour * 60 + minute : undefined;
+}
+
+export function parseExactClockPhrase(text: string): string | undefined {
+  const phrase = text.normalize('NFKC').trim();
+  const match = clockPhrase.exec(phrase);
+  if (!match || match[0] !== phrase) return undefined;
+  const minutes = readClockMatch(match);
+  return minutes === undefined ? undefined : minutesToTime(minutes);
+}
+
 const durationPhrase = new RegExp(
   '(半\\s*(?:个\\s*)?(?:小时|钟头)|(' + numeral +
     ')\\s*(?:个\\s*)?(?:半\\s*(?:小时|钟头)|(?:小时|钟头)(?:\\s*(半|(' +
@@ -85,16 +105,9 @@ export function parseVoiceCommand(text: string, nowMinutes: number): VoiceComman
   const clock = clockPhrase.exec(title);
   let start = dayOffset ? 9 * 60 : Math.min(1439, Math.ceil((Math.max(0, nowMinutes) + 5) / 5) * 5);
   if (clock) {
-    const [, period, arabicHour, arabicMinute, spokenHour, spokenMinute = ''] = clock;
-    let hour = readNumber(arabicHour ?? spokenHour);
-    const minute = arabicMinute !== undefined ? Number(arabicMinute) :
-      spokenMinute === '半' ? 30 : spokenMinute === '一刻' ? 15 : spokenMinute === '三刻' ? 45 :
-      spokenMinute === '整' ? 0 : readNumber(spokenMinute.replace(/[\s分]/g, ''));
-    if (/下午|傍晚|晚上|夜里/.test(period ?? '') && hour >= 1 && hour < 12) hour += 12;
-    if (period === '中午' && hour >= 1 && hour < 6) hour += 12;
-    if (/凌晨|早上|上午/.test(period ?? '') && hour === 12) hour = 0;
-    if (hour < 24 && minute < 60) {
-      start = hour * 60 + minute;
+    const minutes = readClockMatch(clock);
+    if (minutes !== undefined) {
+      start = minutes;
       title = title.replace(clock[0], '');
     }
   }
@@ -117,8 +130,12 @@ export function parseVoiceCommand(text: string, nowMinutes: number): VoiceComman
   };
 }
 
+type MicStatus = { permissionGranted: boolean; speechServiceAvailable: boolean };
+type VoiceErrorMeta = { serviceRejected?: boolean; permissionGranted?: boolean };
+
 interface VoiceInputPlugin {
   isAvailable(): Promise<{ available: boolean }>;
+  getMicStatus(): Promise<MicStatus>;
   startAudioRecord(): Promise<{ started: boolean }>;
   stopAudioRecord(): Promise<AudioRecording>;
   cancelAudioRecord(): Promise<unknown>;
@@ -126,7 +143,7 @@ interface VoiceInputPlugin {
   stopListening(): Promise<unknown>;
   cancelListening(): Promise<unknown>;
   addListener(event: 'voiceResult', listener: (result: { text: string; isFinal: boolean }) => void): Promise<PluginListenerHandle>;
-  addListener(event: 'voiceError', listener: (result: { message: string }) => void): Promise<PluginListenerHandle>;
+  addListener(event: 'voiceError', listener: (result: VoiceErrorMeta & { message: string; code?: number }) => void): Promise<PluginListenerHandle>;
 }
 
 interface SpeechResult {
@@ -145,7 +162,46 @@ interface BrowserRecognition {
   abort(): void;
 }
 
+function getBrowserSpeechRecognition() {
+  if (typeof window === 'undefined') return undefined;
+  const browser = window as Window & {
+    SpeechRecognition?: new () => BrowserRecognition;
+    webkitSpeechRecognition?: new () => BrowserRecognition;
+  };
+  return browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
+}
+
 const NativeVoice = registerPlugin<VoiceInputPlugin>('VoiceInput');
+const SYSTEM_SPEECH_BLOCKED_KEY = 'rhythmai_sys_speech_blocked';
+
+export function isSystemSpeechBlocked(): boolean {
+  try {
+    return localStorage.getItem(SYSTEM_SPEECH_BLOCKED_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function markSystemSpeechBlocked(): void {
+  try {
+    localStorage.setItem(SYSTEM_SPEECH_BLOCKED_KEY, 'true');
+  } catch {
+    // Storage may be unavailable.
+  }
+}
+
+export function clearSystemSpeechBlocked(): void {
+  try {
+    localStorage.removeItem(SYSTEM_SPEECH_BLOCKED_KEY);
+  } catch {
+    // Storage may be unavailable.
+  }
+}
+
+export async function getMicStatus(): Promise<MicStatus> {
+  if (Capacitor.getPlatform() === 'android') return NativeVoice.getMicStatus();
+  return { permissionGranted: false, speechServiceAvailable: Boolean(getBrowserSpeechRecognition()) };
+}
 
 interface VoiceSession {
   stop: () => void;
@@ -157,21 +213,17 @@ let activeSession: VoiceSession | undefined;
 export function startVoiceInput(callbacks: {
   onPartial: (text: string) => void;
   onFinish: (text: string) => void;
-  onError: (message: string) => void;
+  onError: (message: string, meta?: VoiceErrorMeta) => void;
 }): VoiceSession {
   if (activeSession || recording) throw new Error('麦克风正在使用，请稍后重试');
   const android = Capacitor.getPlatform() === 'android';
-  const browser = window as Window & {
-    SpeechRecognition?: new () => BrowserRecognition;
-    webkitSpeechRecognition?: new () => BrowserRecognition;
-  };
-  const Recognition = browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
+  const Recognition = getBrowserSpeechRecognition();
   if (!android && !Recognition) throw new Error('当前浏览器不支持语音识别');
 
   const handles: PluginListenerHandle[] = [];
   let recognition: BrowserRecognition | undefined;
   let latest = '';
-  let result: { text: string; error?: string } | undefined;
+  let result: { text: string; error?: string; meta?: VoiceErrorMeta } | undefined;
   let released = false;
   let closed = false;
   let ready = false;
@@ -202,14 +254,17 @@ export function startVoiceInput(callbacks: {
   const finish = () => {
     if (closed || !released || !result) return;
     close();
-    if (result.error) callbacks.onError(result.error);
+    if (result.error) {
+      if (result.meta) callbacks.onError(result.error, result.meta);
+      else callbacks.onError(result.error);
+    }
     else if (result.text.trim()) callbacks.onFinish(result.text.trim());
     else callbacks.onError('没有听清说话内容，请再试一次');
   };
 
-  const complete = (text: string, error?: string) => {
+  const complete = (text: string, error?: string, meta?: VoiceErrorMeta) => {
     if (closed || result) return;
-    result = { text, error };
+    result = { text, error, meta };
     finish();
   };
 
@@ -246,8 +301,8 @@ export function startVoiceInput(callbacks: {
         }
         if (isFinal) complete(latest);
       }));
-      handles.push(await NativeVoice.addListener('voiceError', ({ message }) => {
-        complete(latest, latest ? undefined : message);
+      handles.push(await NativeVoice.addListener('voiceError', ({ message, serviceRejected, permissionGranted }) => {
+        complete(latest, latest && !serviceRejected ? undefined : message, { serviceRejected, permissionGranted });
       }));
       if (closed || released) {
         complete('', '请按住按钮说话');
@@ -282,8 +337,7 @@ export async function isSpeechRecognitionAvailable(): Promise<boolean> {
   if (Capacitor.getPlatform() === 'android') {
     return (await NativeVoice.isAvailable().catch(() => ({ available: false }))).available;
   }
-  const browser = window as Window & { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown };
-  return Boolean(browser.SpeechRecognition ?? browser.webkitSpeechRecognition);
+  return Boolean(getBrowserSpeechRecognition());
 }
 
 export interface AudioRecording {
@@ -394,9 +448,11 @@ export const AUDIO_SETUP_HINT = '可用输入法麦克风说话，或在「我�
 
 const AUDIO_CHAT_MODEL = /gemini|omni|audio/i;
 export function canTranscribeAudio(config: AIConfig): boolean {
-  return config.audioModel?.trim()
-    ? Boolean(config.audioApiKey?.trim() || (!config.audioBaseUrl?.trim() && config.apiKey.trim()))
-    : Boolean(config.apiKey.trim() && AUDIO_CHAT_MODEL.test(config.model));
+  const mainKey = config.apiKey.trim();
+  if (config.audioModel?.trim()) {
+    return Boolean(config.audioApiKey?.trim() || (!config.audioBaseUrl?.trim() && mainKey));
+  }
+  return Boolean(mainKey && AUDIO_CHAT_MODEL.test(config.model));
 }
 
 function audioBlob(base64: string, mimeType: string): Blob {

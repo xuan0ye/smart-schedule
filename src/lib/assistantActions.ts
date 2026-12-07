@@ -1,7 +1,7 @@
-import type { DayPlan, ScheduleItem } from '../types/schedule';
+import type { AIConfig, DayPlan, ScheduleItem } from '../types/schedule';
 import type { AssistantAction } from './aiChat';
 import { rescheduleRemainingCircadian, snoozeScheduleItem } from './circadian';
-import { getCircadianDayCutoffMinutes, isPostMidnightTime, minutesToTime, sortScheduleItems, toPlanMinutes, uid } from './time';
+import { computeCaffeineCutoff, formatCircadianClock, getCircadianDayCutoffMinutes, minutesToTime, sortScheduleItems, toPlanMinutes, uid } from './time';
 
 type TargetedAction = Extract<AssistantAction, { taskId?: string; titleMatch?: string }>;
 
@@ -17,16 +17,29 @@ function findTask(items: ScheduleItem[], { taskId, titleMatch }: TargetedAction)
 }
 
 export function applyAssistantActions(
-  actions: AssistantAction[], initialPlan: DayPlan | undefined, nowPlanMinutes: number, timestamp: string
+  actions: AssistantAction[], initialPlan: DayPlan | undefined, nowPlanMinutes: number, timestamp: string,
+  caffeineCutoffHoursBeforeBed = 8
 ) {
   let plan = initialPlan;
   let waterMl = 0;
+  let targetBedTime: string | undefined;
   const applied: string[] = [];
   const failures: string[] = [];
   for (const action of actions) {
     if (action.type === 'add_water') {
       waterMl += action.ml;
       applied.push('已记录饮水 +' + action.ml + ' ml');
+      continue;
+    }
+    if (action.type === 'set_target_bedtime') {
+      targetBedTime = action.targetBedTime;
+      applied.push('已调整计划入睡为 ' + formatCircadianClock(targetBedTime, plan?.wakeTime));
+      if (plan) {
+        const caffeineCutoffTime = computeCaffeineCutoff(targetBedTime, caffeineCutoffHoursBeforeBed, plan.wakeTime);
+        if (plan.targetBedTime !== targetBedTime || plan.caffeineCutoffTime !== caffeineCutoffTime) {
+          plan = { ...plan, targetBedTime, caffeineCutoffTime, updatedAt: timestamp };
+        }
+      }
       continue;
     }
     if (!plan) {
@@ -42,7 +55,7 @@ export function applyAssistantActions(
     }
 
     const wakeTime = plan.wakeTime;
-    const displayTime = (time: string) => (isPostMidnightTime(time, wakeTime) ? '次日 ' : '') + time;
+    const displayTime = (time: string) => formatCircadianClock(time, wakeTime);
     const original = action.type === 'add_task' ? undefined : findTask(plan.items, action);
     let next: ScheduleItem | undefined;
     let badge: string;
@@ -105,11 +118,22 @@ export function applyAssistantActions(
     plan = { ...plan, items: sortScheduleItems(items, wakeTime), updatedAt: timestamp };
     applied.push(badge);
   }
-  return { plan, waterMl, applied, failures: [...new Set(failures)] };
+  return { plan, waterMl, targetBedTime, applied, failures: [...new Set(failures)] };
 }
 
-export function undoAssistantPlan(current: DayPlan, before: DayPlan, after: DayPlan): DayPlan {
-  if (current === after) return before;
+export function undoAssistantBedtimeConfig(
+  current: AIConfig, before: AIConfig, appliedBedtime: string
+): AIConfig | undefined {
+  if (current.targetBedTime !== appliedBedtime ||
+    current.caffeineCutoffHoursBeforeBed !== before.caffeineCutoffHoursBeforeBed) return undefined;
+  return current.targetBedTime === before.targetBedTime ? current : { ...current, targetBedTime: before.targetBedTime };
+}
+
+export function undoAssistantPlan(current: DayPlan, before: DayPlan, after: DayPlan, restoreBedtime = true): DayPlan {
+  if (current === after && restoreBedtime) return before;
+  const bedtimeChanged = before.targetBedTime !== after.targetBedTime || before.caffeineCutoffTime !== after.caffeineCutoffTime;
+  const undoBedtime = restoreBedtime && bedtimeChanged &&
+    current.targetBedTime === after.targetBedTime && current.caffeineCutoffTime === after.caffeineCutoffTime;
   const originals = new Map(before.items.map((item) => [item.id, item]));
   const changed = new Map(after.items.map((item) => [item.id, item]));
   const currentIds = new Set(current.items.map((item) => item.id));
@@ -126,7 +150,10 @@ export function undoAssistantPlan(current: DayPlan, before: DayPlan, after: DayP
       undone = true;
     }
   }
-  return undone ? {
-    ...current, updatedAt: new Date().toISOString(), items: sortScheduleItems(items, current.wakeTime),
+  return undone || undoBedtime ? {
+    ...current,
+    ...(undoBedtime && { targetBedTime: before.targetBedTime, caffeineCutoffTime: before.caffeineCutoffTime }),
+    updatedAt: new Date().toISOString(),
+    items: undone ? sortScheduleItems(items, current.wakeTime) : current.items,
   } : current;
 }

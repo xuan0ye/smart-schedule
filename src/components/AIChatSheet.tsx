@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react';
 import { createPortal, flushSync } from 'react-dom';
+import { Capacitor } from '@capacitor/core';
 import { ArrowUp, AudioLines, Check, Keyboard, LoaderCircle, Mic, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
 import { chatWithAssistant, type AssistantAction, type ChatMessage } from '../lib/aiChat';
 import { uid } from '../lib/time';
 import {
-  AUDIO_SETUP_HINT, canTranscribeAudio, cancelAudioRecording, isSpeechRecognitionAvailable,
-  startAudioRecording, startVoiceInput, stopAudioRecording, transcribeAudioWithAI,
+  canTranscribeAudio, cancelAudioRecording, getMicStatus, isSpeechRecognitionAvailable,
+  isSystemSpeechBlocked, markSystemSpeechBlocked, startAudioRecording, startVoiceInput,
+  stopAudioRecording, transcribeAudioWithAI,
 } from '../lib/voiceInput';
 
 type Context = Omit<Parameters<typeof chatWithAssistant>[0], 'history' | 'userMessage'> & { planDate: string };
@@ -21,9 +23,12 @@ type Hold = {
   speech?: ReturnType<typeof startVoiceInput>;
 };
 
+const AUDIO_SETUP_GUIDANCE =
+  '当前手机的系统后台语音服务未向第三方开放，且所选排程模型为纯文字模型。你可以直接点下方键盘的语音麦克风说话，或配置免费语音转写模型解锁长按直说。';
+
 const starters = [
   '我现在还能喝咖啡或茶吗？',
-  '帮我今晚凌晨1点加个改论文',
+  '把计划入睡改成1点半',
   '今天剩下的安排怎么调更轻松？',
   '刚喝了一杯水，帮我记一下',
 ];
@@ -37,9 +42,10 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : '刚才的操作没有完成，请重试。';
 }
 
-export function AIChatSheet({ open, onClose, model, getContext, executeActions }: {
+export function AIChatSheet({ open, onClose, onOpenAudioSettings, model, getContext, executeActions }: {
   open: boolean;
   onClose: () => void;
+  onOpenAudioSettings?: () => void;
   model: string;
   getContext: () => Context;
   executeActions: (actions: AssistantAction[], planDate: string) => Execution;
@@ -53,6 +59,7 @@ export function AIChatSheet({ open, onClose, model, getContext, executeActions }
   const [partial, setPartial] = useState('');
   const [elapsed, setElapsed] = useState(0);
   const [tip, setTip] = useState('');
+  const [micPermissionGranted, setMicPermissionGranted] = useState(false);
   const [undo, setUndo] = useState<{ messageId: string; run: () => string }>();
   const [viewport, setViewport] = useState<{ bottom: number; height?: number }>({ bottom: 0 });
 
@@ -86,8 +93,23 @@ export function AIChatSheet({ open, onClose, model, getContext, executeActions }
     visualViewport?.addEventListener('resize', resize);
     visualViewport?.addEventListener('scroll', resize);
     document.addEventListener('visibilitychange', onVisibility);
-    void isSpeechRecognitionAvailable().then((available) => { speechAvailable.current = available; });
+    let closed = false;
+    setTip('');
+    if (!canTranscribeAudio(live.current.getContext().aiConfig)) {
+      setMicPermissionGranted(false);
+      if (isSystemSpeechBlocked() || speechAvailable.current === false) setMode('keyboard');
+      void getMicStatus().catch(async () => ({
+        permissionGranted: false,
+        speechServiceAvailable: await isSpeechRecognitionAvailable(),
+      })).then((status) => {
+        if (closed) return;
+        setMicPermissionGranted(status.permissionGranted);
+        speechAvailable.current = status.speechServiceAvailable && !isSystemSpeechBlocked();
+        if (!speechAvailable.current && !hold.current) setMode('keyboard');
+      });
+    }
     return () => {
+      closed = true;
       cancelHold();
       element?.close();
       document.body.style.overflow = previousOverflow;
@@ -170,8 +192,8 @@ export function AIChatSheet({ open, onClose, model, getContext, executeActions }
     if (hold.current || sending.current || micBusy.current) return;
     const config = live.current.getContext().aiConfig;
     const audioAvailable = canTranscribeAudio(config);
-    if (speechAvailable.current === false && !audioAvailable) {
-      focusKeyboard(AUDIO_SETUP_HINT);
+    if (!audioAvailable && (isSystemSpeechBlocked() || speechAvailable.current === false)) {
+      focusKeyboard(AUDIO_SETUP_GUIDANCE);
       return;
     }
 
@@ -181,21 +203,24 @@ export function AIChatSheet({ open, onClose, model, getContext, executeActions }
     setElapsed(0);
     setPhase('opening');
     try {
-      const speech = speechAvailable.current ?? await isSpeechRecognitionAvailable();
-      speechAvailable.current = speech;
+      const preferRecording = audioAvailable && Capacitor.getPlatform() === 'android';
+      const useSystemSpeech = !preferRecording && !isSystemSpeechBlocked() &&
+        (speechAvailable.current ?? await isSpeechRecognitionAvailable());
       if (hold.current !== current) return;
-      if (speech) {
+      if (!preferRecording) speechAvailable.current = useSystemSpeech;
+      if (useSystemSpeech) {
         current.speech = startVoiceInput({
           onPartial: setPartial,
           onFinish: (text) => { if (resetHold(current)) void send(text); },
-          onError: (error) => {
+          onError: (error, meta) => {
             if (!resetHold(current)) return;
-            if (audioAvailable && /不可用|网络异常|启动语音识别失败|语音识别失败|未启用/.test(error)) {
+            if (meta?.permissionGranted !== undefined) setMicPermissionGranted(meta.permissionGranted);
+            if (meta?.serviceRejected || (meta?.permissionGranted && /权限/.test(error)) ||
+              /不可用|网络异常|启动语音识别失败|语音识别失败|未启用|未向第三方开放|拒绝/.test(error)) {
+              markSystemSpeechBlocked();
               speechAvailable.current = false;
-              setTip('系统听写未能连接，再按住一次可用录音转写。');
-            } else if (!audioAvailable && /不可用|网络异常|启动语音识别失败|语音识别失败|未启用/.test(error)) {
-              speechAvailable.current = false;
-              focusKeyboard(AUDIO_SETUP_HINT);
+              if (audioAvailable) setTip('系统后台语音受限，再按住一次将直接使用原生录音转写。');
+              else focusKeyboard(AUDIO_SETUP_GUIDANCE);
             } else {
               setTip(error);
             }
@@ -219,7 +244,7 @@ export function AIChatSheet({ open, onClose, model, getContext, executeActions }
         setPhase('recording');
       } else {
         resetHold(current);
-        focusKeyboard(AUDIO_SETUP_HINT);
+        focusKeyboard(AUDIO_SETUP_GUIDANCE);
         return;
       }
       current.maxTimer = window.setTimeout(() => {
@@ -291,8 +316,11 @@ export function AIChatSheet({ open, onClose, model, getContext, executeActions }
   }
 
   function switchMode() {
+    const audioAvailable = canTranscribeAudio(live.current.getContext().aiConfig);
     if (mode === 'voice') focusKeyboard();
-    else {
+    else if (!audioAvailable && (isSystemSpeechBlocked() || speechAvailable.current === false)) {
+      focusKeyboard(AUDIO_SETUP_GUIDANCE);
+    } else {
       setMode('voice');
       setTip('');
     }
@@ -402,7 +430,28 @@ export function AIChatSheet({ open, onClose, model, getContext, executeActions }
       </div>
 
       <footer className="pb-safe shrink-0 border-t border-[var(--border)] px-3 pt-2">
-        {tip && <p role="status" className="liquid-card mb-2 rounded-xl px-3 py-2 text-xs text-[var(--text-secondary)] [overflow-wrap:anywhere]">{tip}</p>}
+        {tip === AUDIO_SETUP_GUIDANCE ? (
+          <div className="liquid-card mb-2 rounded-xl px-3 py-2 text-xs text-[var(--text-secondary)]">
+            <div role="status">
+              {micPermissionGranted && (
+                <p className="mb-1 font-semibold text-[var(--accent-text)]">✓ 已获取麦克风权限</p>
+              )}
+              <p className="leading-relaxed">{tip}</p>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button type="button" className="liquid-btn min-h-9 rounded-full px-3 font-semibold"
+                onClick={() => focusKeyboard(AUDIO_SETUP_GUIDANCE)}>
+                用输入法语音
+              </button>
+              <button type="button" className="liquid-btn-soft min-h-9 rounded-full px-3 font-semibold disabled:opacity-45"
+                onClick={onOpenAudioSettings} disabled={!onOpenAudioSettings}>
+                去配语音转写
+              </button>
+            </div>
+          </div>
+        ) : tip && (
+          <p role="status" className="liquid-card mb-2 rounded-xl px-3 py-2 text-xs text-[var(--text-secondary)] [overflow-wrap:anywhere]">{tip}</p>
+        )}
         {recording && (
           <div className="mb-2 flex items-center justify-center gap-2 text-center text-xs text-[var(--text-secondary)]" role="status">
             <AudioLines className="h-4 w-4 shrink-0 animate-pulse text-[var(--accent-text)]" aria-hidden="true" />

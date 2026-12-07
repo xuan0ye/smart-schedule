@@ -1,7 +1,7 @@
 import type { AIConfig, DailyWellnessLog, DayPlan, SleepRecord, TaskCategory } from '../types/schedule';
 import { callOpenAICompatible, extractJsonBlock, stripThinking } from './aiService';
 import { getCircadianDayCutoffMinutes, minutesToTime, timeToMinutes } from './time';
-import { parseVoiceCommand } from './voiceInput';
+import { parseExactClockPhrase, parseVoiceCommand } from './voiceInput';
 
 export interface ChatMessage {
   id: string;
@@ -19,6 +19,7 @@ export type AssistantAction =
   | ({ type: 'update_task'; title?: string; startTime?: string; durationMinutes?: number } & TaskTarget)
   | ({ type: 'delete_task' } & TaskTarget)
   | { type: 'add_water'; ml: number }
+  | { type: 'set_target_bedtime'; targetBedTime: string }
   | { type: 'reschedule_remaining' };
 
 type ChatReply = { reply: string; actions: AssistantAction[] };
@@ -59,6 +60,10 @@ function parseAction(value: unknown): AssistantAction | undefined {
   if (type === 'add_water') {
     const ml = positiveInt(action.ml, 10000);
     return ml ? { type, ml } : undefined;
+  }
+  if (type === 'set_target_bedtime') {
+    const targetBedTime = clock(action.targetBedTime);
+    return targetBedTime ? { type, targetBedTime } : undefined;
   }
   if (type === 'reschedule_remaining') return { type };
 
@@ -105,6 +110,14 @@ function localReply(userMessage: string, nowTime: string): ChatReply {
   // The existing parser returns a task draft for arbitrary text. Only commit explicit requests.
   const question = /[?？]|(?:吗|么|呢)[。！!]*$|怎么|为什么|能不能|能否|要不要/;
   if (!question.test(message)) {
+    const request = message.replace(/[。！!]+$/, '').trim();
+    const bedtimePhrase = /^(?:请)?(?:把|将)?(?:今晚|今夜)?(?:目标|计划)入睡(?:时间)?\s*(?:改成|改为|调整为|调到|设为)\s*(.+)$/.exec(request)?.[1]
+      ?? /^(?:今晚|今夜)计划\s*(.+?)\s*(?:入睡|睡觉|睡)$/.exec(request)?.[1];
+    const targetBedTime = bedtimePhrase && parseExactClockPhrase(bedtimePhrase);
+    if (targetBedTime) {
+      return { reply: '帮你调整计划入睡时间。', actions: [{ type: 'set_target_bedtime', targetBedTime }] };
+    }
+
     const waterText = message.replace(/[，,、]\s*(?:请)?帮我(?:记录|记下|记)(?:一下)?[。！!]?$/, '');
     const command = parseVoiceCommand(waterText, timeToMinutes(nowTime));
     if (command.kind === 'water') {
@@ -125,7 +138,7 @@ function localReply(userMessage: string, nowTime: string): ChatReply {
       }
     }
   }
-  return { reply: '我可以先帮你记饮水和添加事项。在「我的 → AI 配置」填入 API Key，就能继续问我问题或一起调整日程。', actions: [] };
+  return { reply: '我可以帮你记饮水、添加事项和调整计划入睡时间。在「我的 → AI 配置」填入 API Key，就能继续问我问题或一起调整日程。', actions: [] };
 }
 
 export async function chatWithAssistant(params: {
@@ -172,6 +185,7 @@ export async function chatWithAssistant(params: {
     'snooze_task: taskId? 或 titleMatch?, deltaMinutes（正整数）',
     'update_task: taskId? 或 titleMatch?, title?, startTime?, durationMinutes?',
     'add_water: ml（正整数）',
+    'set_target_bedtime: targetBedTime（HH:mm，调整今晚及默认计划入睡时间）',
     'reschedule_remaining: 无额外字段',
     '每项操作必须带 type 字段。已发生的历史操作不会重放。',
     '当前数据：' + JSON.stringify(context),

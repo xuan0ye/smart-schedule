@@ -13,8 +13,8 @@ import {
   SkipForward,
   Trash2,
 } from 'lucide-react';
-import { CATEGORY_META } from '../lib/circadian';
-import { formatDuration, isPostMidnightTime, sortScheduleItems, toPlanRange } from '../lib/time';
+import { canRescheduleItem, CATEGORY_META } from '../lib/circadian';
+import { formatCircadianClock, formatDuration, isPostMidnightTime, sortScheduleItems, toPlanRange } from '../lib/time';
 import type { DayPlan, ScheduleItem } from '../types/schedule';
 
 interface TimelineViewProps {
@@ -49,7 +49,13 @@ export function TimelineView({
 
   if (!plan) return null;
 
-  const canReschedule = plan.items.some((item) => item.status === 'pending' && !item.isFixed);
+  const canReschedule = plan.items.some(canRescheduleItem);
+  const summary = plan.generatedBy === 'circadian' && showSummary
+    ? plan.aiSummary.replace(
+        /今日咖啡因建议在 \d{2}:\d{2} 前结束，\d{2}:\d{2} 左右准备入睡。/,
+        `今日咖啡因建议在 ${plan.caffeineCutoffTime} 前结束，${formatCircadianClock(plan.targetBedTime, plan.wakeTime)} 左右准备入睡。`,
+      )
+    : plan.aiSummary;
 
   return (
     <div className="space-y-3">
@@ -58,6 +64,7 @@ export function TimelineView({
         <button
           type="button"
           onClick={() => setShowSummary((v) => !v)}
+          aria-expanded={showSummary}
           className="liquid-chip inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-left"
         >
           <span className="text-xs font-bold text-[var(--text)]">今日时间轴</span>
@@ -87,7 +94,7 @@ export function TimelineView({
 
       {showSummary && (
         <div className="liquid-card rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-          {plan.aiSummary}
+          {summary}
         </div>
       )}
 
@@ -150,7 +157,7 @@ export function TimelineView({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-xs font-semibold text-[var(--text-secondary)]">
+                      <span className="text-[13px] font-bold tabular-nums text-[var(--text)]">
                         {isLate && (
                           <span className="mr-1 rounded bg-[var(--surface-2)] px-1 text-[10px]">次日</span>
                         )}

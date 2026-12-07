@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { chatWithAssistant, parseAssistantReply } from './aiChat';
-import { applyAssistantActions, undoAssistantPlan } from './assistantActions';
+import { applyAssistantActions, undoAssistantBedtimeConfig, undoAssistantPlan } from './assistantActions';
 import { DEFAULT_AI_CONFIG } from './storage';
 import { AUDIO_UNSUPPORTED_BY_TEXT_MODEL, transcribeAudioWithAI } from './voiceInput';
 import type { DayPlan } from '../types/schedule';
@@ -41,6 +41,7 @@ describe('chatWithAssistant', () => {
     const body = JSON.parse(String(fetch.mock.calls[0][1].body));
     expect(body.model).toBe('deepseek-flash');
     expect(body.messages[0].content).toContain('00:00–04:59');
+    expect(body.messages[0].content).toContain('set_target_bedtime: targetBedTime');
     expect(body.messages[0].content).toContain('"caffeineCutoffTime":"17:00"');
     expect(body.messages[0].content).toContain('"id":"reading"');
   });
@@ -60,6 +61,35 @@ describe('chatWithAssistant', () => {
     }))).toMatchObject({ actions: [{ type: 'add_water', ml: 200 }] });
   });
 
+  it('accepts only valid HH:mm values for bedtime actions', () => {
+    const actions = ['01:30', '1:30', '24:00', '02:60'].map((targetBedTime) => ({
+      type: 'set_target_bedtime', targetBedTime,
+    }));
+    expect(parseAssistantReply(JSON.stringify({ reply: '我来调整。', actions }))).toEqual({
+      reply: '我来调整。\n部分操作缺少有效信息，未执行。',
+      actions: [{ type: 'set_target_bedtime', targetBedTime: '01:30' }],
+    });
+  });
+
+  it.each([
+    ['把计划入睡改成1点半', '01:30'],
+    ['今晚计划01:00睡', '01:00'],
+    ['把计划入睡改成晚上十一点半', '23:30'],
+  ])('sets bedtime from an explicit local request: %s', async (userMessage, targetBedTime) => {
+    await expect(chatWithAssistant({
+      aiConfig: { ...config, apiKey: '' }, userMessage, history: [], nowTime: '21:00',
+    })).resolves.toMatchObject({ actions: [{ type: 'set_target_bedtime', targetBedTime }] });
+  });
+
+  it.each(['今晚计划01:00睡吗？', '把计划入睡改成25:00', '把计划入睡改成1点半或2点'])(
+    'leaves bedtime unchanged for an invalid or ambiguous request: %s',
+    async (userMessage) => {
+      await expect(chatWithAssistant({
+        aiConfig: { ...config, apiKey: '' }, userMessage, history: [], nowTime: '21:00',
+      })).resolves.toMatchObject({ actions: [] });
+    },
+  );
+
   it('only runs simple explicit local requests without an API key', async () => {
     const send = (userMessage: string) => chatWithAssistant({
       aiConfig: { ...config, apiKey: '' }, userMessage, history: [], nowTime: '21:00',
@@ -75,6 +105,44 @@ describe('chatWithAssistant', () => {
 });
 
 describe('assistant actions', () => {
+  it('applies and undoes bedtime and its caffeine cutoff, retaining later task edits', () => {
+    const plan: DayPlan = {
+      date: '2026-12-07', wakeTime: '07:30', targetBedTime: '23:30', caffeineCutoffTime: '16:00',
+      generatedBy: 'circadian', aiSummary: '', energySummary: '', updatedAt: '',
+      items: [{
+        id: 'read', title: '阅读', category: 'study', startTime: '22:00', endTime: '22:30',
+        durationMinutes: 30, status: 'pending', priority: 2, energyTag: 'medium', reason: '',
+        reminderFollowUpMin: 10, snoozeCount: 0,
+      }],
+    };
+    const result = applyAssistantActions(
+      [{ type: 'set_target_bedtime', targetBedTime: '01:30' }],
+      plan, 23 * 60, '2026-12-07T15:00:00Z', 7.5,
+    );
+    const after = result.plan!;
+    expect(result.targetBedTime).toBe('01:30');
+    expect(result.applied).toEqual(['已调整计划入睡为 次日 01:30']);
+    expect(after).toMatchObject({ targetBedTime: '01:30', caffeineCutoffTime: '18:00' });
+    expect(after.items).toBe(plan.items);
+    expect(undoAssistantPlan(after, plan, after)).toBe(plan);
+
+    const laterEdit = { ...after, items: [{ ...after.items[0], status: 'done' as const }] };
+    expect(undoAssistantPlan(laterEdit, plan, after)).toMatchObject({
+      targetBedTime: '23:30', caffeineCutoffTime: '16:00', items: laterEdit.items,
+    });
+    const laterBedtime = { ...laterEdit, targetBedTime: '02:30', caffeineCutoffTime: '19:00' };
+    expect(undoAssistantPlan(laterBedtime, plan, after)).toBe(laterBedtime);
+    expect(undoAssistantPlan(after, plan, after, false)).toBe(after);
+  });
+
+  it('restores the default bedtime and respects subsequent configuration changes', () => {
+    const before = { ...config, targetBedTime: '00:00' };
+    const after = { ...before, targetBedTime: '01:30', model: 'new-model' };
+    expect(undoAssistantBedtimeConfig(after, before, '01:30')).toEqual({ ...after, targetBedTime: '00:00' });
+    expect(undoAssistantBedtimeConfig({ ...after, targetBedTime: '02:00' }, before, '01:30')).toBeUndefined();
+    expect(undoAssistantBedtimeConfig({ ...after, caffeineCutoffHoursBeforeBed: 7 }, before, '01:30')).toBeUndefined();
+  });
+
   it('sorts added post-midnight tasks, logs water, and preserves a later task edit during undo', () => {
     const plan: DayPlan = {
       date: '2026-12-07', wakeTime: '07:30', targetBedTime: '02:00', caffeineCutoffTime: '17:00',

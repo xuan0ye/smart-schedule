@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Bell,
   Bot,
@@ -36,12 +36,15 @@ import {
 import { AI_PROVIDER_PRESETS, exportAllData, importAllData } from '../lib/storage';
 import { THEMES, type ThemePreference } from '../lib/themes';
 import type { WallpaperConfig } from '../lib/wallpaper';
-import { computeCaffeineCutoff } from '../lib/time';
+import { computeCaffeineCutoff, formatCircadianClock } from '../lib/time';
+import { canTranscribeAudio } from '../lib/voiceInput';
 import type { AIConfig, AIProviderPreset, HabitTemplate, NotificationPrefs, WellnessPrefs } from '../types/schedule';
 import { HabitsPanel } from './HabitsPanel';
 import { InlineConfirm } from './InlineConfirm';
 
 interface ProfilePanelProps {
+  focusSection?: ProfileFocus;
+  planWakeTime?: string;
   habits: HabitTemplate[];
   aiConfig: AIConfig;
   notifPrefs: NotificationPrefs;
@@ -55,6 +58,7 @@ interface ProfilePanelProps {
   onOpenWallpaperSheet: () => void;
   onChangeHabits: (habits: HabitTemplate[]) => void;
   onChangeAIConfig: (config: AIConfig) => void;
+  onChangeTargetBedTime: (time: string) => void;
   onChangeNotifPrefs: (prefs: NotificationPrefs) => void;
   onDataImported: () => void;
   onRestartSurvey: () => void;
@@ -62,6 +66,7 @@ interface ProfilePanelProps {
 }
 
 type ProfileSectionId = 'appearance' | 'widgets' | 'habits' | 'notifications' | 'ai' | 'devices';
+export type ProfileFocus = { section: ProfileSectionId; openAudio?: boolean; nonce: number };
 
 function ProfileSection({ title, subtitle, icon: Icon, open, onToggle, children }: {
   title: string;
@@ -93,6 +98,8 @@ function ProfileSection({ title, subtitle, icon: Icon, open, onToggle, children 
 const PROVIDERS = Object.keys(AI_PROVIDER_PRESETS) as AIProviderPreset[];
 
 export function ProfilePanel({
+  focusSection,
+  planWakeTime,
   habits,
   aiConfig,
   notifPrefs,
@@ -106,12 +113,13 @@ export function ProfilePanel({
   onOpenWallpaperSheet,
   onChangeHabits,
   onChangeAIConfig,
+  onChangeTargetBedTime,
   onChangeNotifPrefs,
   onDataImported,
   onRestartSurvey,
   onWidgetPinned,
 }: ProfilePanelProps) {
-  const [openSection, setOpenSection] = useState<ProfileSectionId | null>(null);
+  const [openSection, setOpenSection] = useState<ProfileSectionId | null>(focusSection?.section ?? null);
   const [deviceTab, setDeviceTab] = useState<'android' | 'ios' | 'desktop'>('android');
 
   const [showKey, setShowKey] = useState(false);
@@ -131,18 +139,49 @@ export function ProfilePanel({
   const [pendingRestore, setPendingRestore] = useState<{ text: string; label: string } | null>(null);
   const importRequest = useRef(0);
   const importInputRef = useRef<HTMLInputElement>(null);
+  const audioDetails = useRef<HTMLDetailsElement>(null);
+  const openedAudioNonce = useRef<number>(undefined);
+
+  useEffect(() => {
+    if (focusSection) setOpenSection(focusSection.section);
+  }, [focusSection]);
+
+  useEffect(() => {
+    const details = audioDetails.current;
+    if (!details || openSection !== 'ai' || focusSection?.section !== 'ai' ||
+        !focusSection.openAudio || openedAudioNonce.current === focusSection.nonce) return;
+    const frame = window.requestAnimationFrame(() => {
+      openedAudioNonce.current = focusSection.nonce;
+      details.open = true;
+      details.scrollIntoView({ block: 'start' });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [focusSection, openSection]);
 
   const enabledHabits = habits.filter((h) => h.enabled);
   const hasAIKey = Boolean(aiConfig.apiKey.trim());
+  const audioConfigured = canTranscribeAudio(aiConfig);
   const cutoffPreview = computeCaffeineCutoff(
     aiConfig.targetBedTime,
-    aiConfig.caffeineCutoffHoursBeforeBed
+    aiConfig.caffeineCutoffHoursBeforeBed,
+    planWakeTime
   );
 
   const toggleSection = (key: ProfileSectionId) => {
     importRequest.current += 1;
     setPendingRestore(null);
     setOpenSection((prev) => (prev === key ? null : key));
+  };
+
+  const applyAudioPreset = (audioModel: string, audioBaseUrl: string) => {
+    const previousEndpoint = (aiConfig.audioBaseUrl?.trim() || aiConfig.baseUrl.trim()).replace(/\/+$/, '');
+    const nextEndpoint = (audioBaseUrl || aiConfig.baseUrl.trim()).replace(/\/+$/, '');
+    onChangeAIConfig({
+      ...aiConfig,
+      audioModel,
+      audioBaseUrl,
+      audioApiKey: previousEndpoint === nextEndpoint ? aiConfig.audioApiKey : '',
+    });
   };
 
   const handleSelectProvider = (provider: AIProviderPreset) => {
@@ -400,7 +439,7 @@ export function ProfilePanel({
 
       <ProfileSection
         title="我的日常节奏与养生目标"
-        subtitle={`${enabledHabits.length} 项习惯 · ${aiConfig.targetBedTime} 入睡 · 咖啡因截止 ${cutoffPreview}`}
+        subtitle={`${enabledHabits.length} 项习惯 · ${formatCircadianClock(aiConfig.targetBedTime, planWakeTime)} 入睡 · 咖啡因截止 ${cutoffPreview}`}
         icon={ListChecks}
         open={openSection === 'habits'}
         onToggle={() => toggleSection('habits')}
@@ -575,40 +614,58 @@ export function ProfilePanel({
               </div>
             </div>
 
-            <label className="block text-xs font-semibold text-[var(--text-secondary)]">
-              语音转文字模型（可选，如 whisper-1 / FunAudioLLM/SenseVoiceSmall）
-              <input
-                type="text"
-                value={aiConfig.audioModel ?? ''}
-                onChange={(e) => onChangeAIConfig({ ...aiConfig, audioModel: e.target.value })}
-                className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono text-xs text-[var(--text)] outline-none"
-              />
-            </label>
-            {Boolean(aiConfig.audioModel?.trim()) && (
-              <details className="text-xs text-[var(--text-secondary)]">
-                <summary className="cursor-pointer font-semibold">单独配置语音接口（可选）</summary>
-                <label className="mt-2 block">
-                  语音接口地址
-                  <input
-                    type="url"
-                    value={aiConfig.audioBaseUrl ?? ''}
-                    placeholder="留空使用排程模型接口"
-                    onChange={(e) => onChangeAIConfig({ ...aiConfig, audioBaseUrl: e.target.value })}
-                    className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono text-xs text-[var(--text)] outline-none"
-                  />
-                </label>
-                <label className="mt-2 block">
-                  语音 API Key
-                  <input
-                    type="password"
-                    value={aiConfig.audioApiKey ?? ''}
-                    placeholder="自定义语音接口时请填写该服务的 Key"
-                    onChange={(e) => onChangeAIConfig({ ...aiConfig, audioApiKey: e.target.value })}
-                    className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono text-xs text-[var(--text)] outline-none"
-                  />
-                </label>
-              </details>
-            )}
+            <details ref={audioDetails} className="scroll-mt-4 text-xs text-[var(--text-secondary)]">
+              <summary className="cursor-pointer font-semibold">
+                语音转写
+                <span className={'ml-2 inline-block rounded-full px-2 py-0.5 ' +
+                  (audioConfigured ? 'liquid-chip-active' : 'liquid-chip')}>
+                  {audioConfigured ? '✓ 已解锁长按直说' : '未配置（纯文字模型可用输入法语音）'}
+                </span>
+              </summary>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                <button type="button" className="liquid-chip min-h-8 rounded-full px-2.5 font-semibold"
+                  onClick={() => applyAudioPreset('FunAudioLLM/SenseVoiceSmall', 'https://api.siliconflow.cn/v1')}>
+                  硅基流动 SenseVoice（推荐）
+                </button>
+                <button type="button" className="liquid-chip min-h-8 rounded-full px-2.5 font-semibold"
+                  onClick={() => applyAudioPreset('whisper-1', aiConfig.provider === 'openai' ? '' : AI_PROVIDER_PRESETS.openai.baseUrl)}>
+                  OpenAI Whisper
+                </button>
+                <button type="button" className="liquid-chip min-h-8 rounded-full px-2.5 font-semibold"
+                  onClick={() => onChangeAIConfig({ ...aiConfig, audioModel: '', audioBaseUrl: '', audioApiKey: '' })}>
+                  清空独立语音配置
+                </button>
+              </div>
+              <label className="mt-2 block">
+                语音转文字模型（可选）
+                <input
+                  type="text"
+                  value={aiConfig.audioModel ?? ''}
+                  onChange={(e) => onChangeAIConfig({ ...aiConfig, audioModel: e.target.value })}
+                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono text-xs text-[var(--text)] outline-none"
+                />
+              </label>
+              <label className="mt-2 block">
+                语音接口地址
+                <input
+                  type="url"
+                  value={aiConfig.audioBaseUrl ?? ''}
+                  placeholder="留空使用排程模型接口"
+                  onChange={(e) => onChangeAIConfig({ ...aiConfig, audioBaseUrl: e.target.value })}
+                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono text-xs text-[var(--text)] outline-none"
+                />
+              </label>
+              <label className="mt-2 block">
+                语音 API Key
+                <input
+                  type="password"
+                  value={aiConfig.audioApiKey ?? ''}
+                  placeholder="自定义语音接口时请填写该服务的 Key"
+                  onChange={(e) => onChangeAIConfig({ ...aiConfig, audioApiKey: e.target.value })}
+                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono text-xs text-[var(--text)] outline-none"
+                />
+              </label>
+            </details>
 
             {aiConfig.provider === 'qwen' && (
               <div className="flex flex-wrap items-center gap-1.5">
@@ -722,14 +779,27 @@ export function ProfilePanel({
             )}
 
             <div className="grid grid-cols-2 gap-2 pt-1">
-              <div className="rounded-xl bg-[var(--surface-2)] p-2.5">
-                <label className="text-[11px] text-[var(--text-muted)]">目标入睡时间</label>
-                <input
-                  type="time"
-                  value={aiConfig.targetBedTime}
-                  onChange={(e) => onChangeAIConfig({ ...aiConfig, targetBedTime: e.target.value })}
-                  className="mt-1 w-full bg-transparent font-mono text-sm font-bold text-[var(--text)] outline-none"
-                />
+              <div className="col-span-2 rounded-xl bg-[var(--surface-2)] p-2.5">
+                <label className="block text-[11px] text-[var(--text-muted)]">
+                  目标入睡时间
+                  <input
+                    type="time"
+                    value={aiConfig.targetBedTime}
+                    onChange={(event) => {
+                      if (event.target.value) onChangeTargetBedTime(event.target.value);
+                    }}
+                    className="mt-1 w-full rounded-md bg-transparent font-mono text-sm font-bold text-[var(--text)]"
+                  />
+                </label>
+                <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="目标入睡时间预设">
+                  {['23:00', '23:30', '00:00', '01:00', '02:00'].map((time) => (
+                    <button key={time} type="button" aria-pressed={time === aiConfig.targetBedTime}
+                      onClick={() => onChangeTargetBedTime(time)}
+                      className={`min-h-9 rounded-full px-2.5 text-xs font-semibold tabular-nums ${time === aiConfig.targetBedTime ? 'liquid-chip-active' : 'liquid-chip'}`}>
+                      {formatCircadianClock(time, planWakeTime)}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div className="rounded-xl bg-[var(--surface-2)] p-2.5">
                 <label className="text-[11px] text-[var(--text-muted)]">目标睡眠（小时）</label>

@@ -12,11 +12,14 @@ import {
 import { parseWatchSleepScreenshot } from '../lib/aiService';
 import { InlineConfirm } from './InlineConfirm';
 import {
+  computeCaffeineCutoff,
   computeSleepDurationMinutes,
+  formatCircadianClock,
   formatDuration,
   getCurrentTimeStr,
   dateDaysFrom,
   isCalendarDate,
+  shiftBedtimeMinutes,
   uid,
 } from '../lib/time';
 import type { AIConfig, ParsedSleepResult, SleepRecord } from '../types/schedule';
@@ -26,6 +29,11 @@ interface SleepPanelProps {
   aiConfig: AIConfig;
   today: string;
   isRescheduling: boolean;
+  targetBedTime: string;
+  caffeineCutoffHoursBeforeBed: number;
+  planWakeTime?: string;
+  onChangeTargetBedTime: (time: string) => void;
+  onOpenBedtimeSheet: () => void;
   onSaveSleep: (record: SleepRecord, reschedule: boolean) => void;
   onDeleteSleep: (date: string) => void;
   onGoSettings: () => void;
@@ -76,6 +84,11 @@ export function SleepPanel({
   aiConfig,
   today,
   isRescheduling,
+  targetBedTime,
+  caffeineCutoffHoursBeforeBed,
+  planWakeTime,
+  onChangeTargetBedTime,
+  onOpenBedtimeSheet,
   onSaveSleep,
   onDeleteSleep,
   onGoSettings,
@@ -178,8 +191,43 @@ export function SleepPanel({
     .sort((a, b) => a.date.localeCompare(b.date));
   const targetMin = Math.round(aiConfig.targetSleepHours * 60);
 
+  const bedtimePresets = ['23:00', '23:30', '00:00', '00:30', '01:00', '02:00'];
+  const caffeineCutoff = computeCaffeineCutoff(targetBedTime, caffeineCutoffHoursBeforeBed, planWakeTime);
+
   return (
     <div className="space-y-3.5">
+      <section className="liquid-card rounded-[24px] p-3.5">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="text-xs font-semibold text-[var(--text-secondary)]">今晚计划入睡</h2>
+            <p className="mt-0.5 text-xl font-bold text-[var(--text)] tabular-nums">{formatCircadianClock(targetBedTime, planWakeTime)}</p>
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)] tabular-nums">咖啡因截止 {caffeineCutoff}</p>
+          </div>
+          <button type="button" onClick={onOpenBedtimeSheet} aria-haspopup="dialog"
+            className="liquid-btn min-h-9 rounded-full px-3 text-xs font-semibold">
+            自定义
+          </button>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="微调入睡时间">
+          {[-30, 30].map((step) => {
+            const next = shiftBedtimeMinutes(targetBedTime, step, planWakeTime);
+            return (
+              <button key={step} type="button" disabled={next === targetBedTime} onClick={() => onChangeTargetBedTime(next)}
+                className="liquid-btn min-h-9 rounded-full px-3 text-xs font-semibold disabled:opacity-50">
+                {step > 0 ? '+' : ''}{step}分
+              </button>
+            );
+          })}
+        </div>
+        <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="入睡时间预设">
+          {bedtimePresets.map((time) => (
+            <button key={time} type="button" aria-pressed={time === targetBedTime} onClick={() => onChangeTargetBedTime(time)}
+              className={`min-h-9 rounded-full px-2.5 text-xs font-semibold tabular-nums ${time === targetBedTime ? 'liquid-chip-active' : 'liquid-chip'}`}>
+              {formatCircadianClock(time, planWakeTime)}
+            </button>
+          ))}
+        </div>
+      </section>
       <div className="liquid-card flex flex-wrap items-center justify-between gap-2 rounded-[24px] p-3">
         <div className="flex gap-1.5">
           {['今天', '昨天', '前天'].map((label, index) => {

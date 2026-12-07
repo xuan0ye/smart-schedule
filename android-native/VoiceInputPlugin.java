@@ -2,6 +2,7 @@ package com.rhythmai.smartschedule;
 
 import android.Manifest;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.media.MediaRecorder;
 import android.os.Build;
 import android.os.Bundle;
@@ -13,8 +14,9 @@ import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 
+import androidx.core.content.ContextCompat;
+
 import com.getcapacitor.JSObject;
-import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
@@ -39,6 +41,19 @@ public class VoiceInputPlugin extends Plugin {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private boolean isListening = false;
 
+    private boolean hasRecordAudioPermission() {
+        return ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO)
+            == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @PluginMethod
+    public void getMicStatus(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("permissionGranted", hasRecordAudioPermission());
+        result.put("speechServiceAvailable", SpeechRecognizer.isRecognitionAvailable(getContext()));
+        call.resolve(result);
+    }
+
     @PluginMethod
     public void isAvailable(PluginCall call) {
         boolean available = SpeechRecognizer.isRecognitionAvailable(getContext());
@@ -49,7 +64,7 @@ public class VoiceInputPlugin extends Plugin {
 
     @PluginMethod
     public void startListening(PluginCall call) {
-        if (getPermissionState("microphone") != PermissionState.GRANTED) {
+        if (!hasRecordAudioPermission()) {
             requestPermissionForAlias("microphone", call, "micPermissionResult");
             return;
         }
@@ -58,7 +73,7 @@ public class VoiceInputPlugin extends Plugin {
 
     @PermissionCallback
     private void micPermissionResult(PluginCall call) {
-        if (getPermissionState("microphone") == PermissionState.GRANTED) {
+        if (hasRecordAudioPermission()) {
             beginListeningOnMain(call);
         } else {
             call.reject("未获得麦克风权限，请在手机设置中开启录音权限");
@@ -102,8 +117,20 @@ public class VoiceInputPlugin extends Plugin {
                         if (recognizer != session) return;
                         isListening = false;
                         JSObject ev = new JSObject();
+                        boolean granted = hasRecordAudioPermission();
+                        boolean permissionErrorWithGrant =
+                            error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS && granted;
+                        boolean serviceRejected = permissionErrorWithGrant
+                            || error == SpeechRecognizer.ERROR_CLIENT
+                            || error == SpeechRecognizer.ERROR_SERVER
+                            || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                            || error >= 10;
                         ev.put("code", error);
-                        ev.put("message", mapError(error));
+                        ev.put("permissionGranted", granted);
+                        ev.put("serviceRejected", serviceRejected);
+                        ev.put("message", permissionErrorWithGrant
+                            ? "系统后台语音服务未向第三方开放（本应用麦克风权限已开启）"
+                            : mapError(error));
                         notifyListeners("voiceError", ev);
                     }
                     @Override public void onResults(Bundle results) {
@@ -184,7 +211,7 @@ public class VoiceInputPlugin extends Plugin {
 
     @PluginMethod
     public void startAudioRecord(PluginCall call) {
-        if (getPermissionState("microphone") != PermissionState.GRANTED) {
+        if (!hasRecordAudioPermission()) {
             requestPermissionForAlias("microphone", call, "recordPermissionResult");
             return;
         }
@@ -193,7 +220,7 @@ public class VoiceInputPlugin extends Plugin {
 
     @PermissionCallback
     private void recordPermissionResult(PluginCall call) {
-        if (getPermissionState("microphone") == PermissionState.GRANTED) {
+        if (hasRecordAudioPermission()) {
             beginAudioRecord(call);
         } else {
             call.reject("请在手机设置中允许使用麦克风");
@@ -230,7 +257,12 @@ public class VoiceInputPlugin extends Plugin {
             } catch (Exception e) {
                 releaseRecorder(false);
                 file.delete();
-                call.reject("无法启动录音，请检查麦克风权限或稍后重试");
+                if (e instanceof SecurityException) {
+                    call.reject("麦克风录音被系统安全策略拦截，请在系统权限管理中允许使用麦克风");
+                } else {
+                    call.reject("无法启动录音（" + e.getClass().getSimpleName()
+                        + "），请关闭其他占用麦克风的应用后重试");
+                }
             }
         });
     }

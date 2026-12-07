@@ -6,10 +6,13 @@ import { buildWidgetSnapshot } from './nativeBridge';
 import { checkWebNotifications, getReminderDate, scheduleNativeReminders } from './notifications';
 import { DEFAULT_NOTIF_PREFS } from './storage';
 import {
+  computeCaffeineCutoff,
+  formatCircadianClock,
   getCircadianDayCutoffMinutes,
   getNowPlanMinutes,
   isPostMidnightTime,
   resolveActivePlanDate,
+  shiftBedtimeMinutes,
   sortScheduleItems,
   toPlanMinutes,
   toPlanRange,
@@ -141,6 +144,42 @@ describe('circadian time', () => {
     expect(resolveActivePlanDate(now, finished, [], '02:00')).toBe(planDate);
     const crossing = { [planDate]: { ...plan, items: [task('23:30', '00:30', 'in_progress')] } };
     expect(resolveActivePlanDate(now, crossing, [], '23:30')).toBe(planDate);
+  });
+});
+
+describe('planned bedtime', () => {
+  it.each([
+    ['23:45', 30, undefined, '00:15'],
+    ['00:15', -30, undefined, '23:45'],
+    ['20:15', -30, undefined, '20:00'],
+    ['04:15', 30, undefined, '04:30'],
+    ['03:15', 30, '04:30', '03:30'],
+  ])('shifts %s by %i minutes with wake time %s to %s', (bedtime, delta, wakeTime, expected) => {
+    expect(shiftBedtimeMinutes(bedtime, delta, wakeTime)).toBe(expected);
+  });
+
+  it.each([
+    ['23:30', 8, '15:30'], ['00:00', 8, '16:00'], ['02:30', 8, '18:30'],
+    ['03:00', 8, '19:00'], ['04:30', 8, '20:00'], ['02:30', 6, '20:00'],
+  ])('sets caffeine cutoff for bedtime %s and a %i-hour gap to %s', (bedtime, hours, expected) => {
+    expect(computeCaffeineCutoff(bedtime, hours, '07:30')).toBe(expected);
+  });
+
+  it('formats the next-day label using the plan wake time', () => {
+    expect(formatCircadianClock('23:30')).toBe('23:30');
+    expect(formatCircadianClock('01:00')).toBe('次日 01:00');
+    expect(formatCircadianClock('04:00', '04:30')).toBe('04:00');
+  });
+
+  it('keeps the schedule being edited active before cutoff or a new sleep record', () => {
+    const now = new Date(2026, 11, 8, 0, 30);
+    const finished = { [planDate]: { ...plan, items: [] } };
+    const editingOld = { planDate, calendarDate: nextDate };
+    const editingNew = { planDate: nextDate, calendarDate: nextDate };
+    expect(resolveActivePlanDate(now, finished, [], '23:30', editingOld)).toBe(planDate);
+    expect(resolveActivePlanDate(now, finished, [], '02:00', editingNew)).toBe(nextDate);
+    expect(resolveActivePlanDate(now, finished, [sleep], '02:00', editingOld)).toBe(nextDate);
+    expect(resolveActivePlanDate(new Date(2026, 11, 8, 5), finished, [], '02:00', editingOld)).toBe(nextDate);
   });
 });
 

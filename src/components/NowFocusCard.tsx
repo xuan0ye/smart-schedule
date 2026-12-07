@@ -1,6 +1,6 @@
-import { AlertCircle, Check, FastForward, Play, RefreshCw } from 'lucide-react';
+import { AlertCircle, Check, FastForward, Pencil, Play, RefreshCw } from 'lucide-react';
 import { CATEGORY_META } from '../lib/circadian';
-import { formatDuration, isPostMidnightTime, sortScheduleItems, toPlanRange } from '../lib/time';
+import { formatCircadianClock, formatDuration, isPostMidnightTime, sortScheduleItems, toPlanMinutes, toPlanRange } from '../lib/time';
 import type { WeatherScene } from '../lib/weather';
 import type { DayPlan } from '../types/schedule';
 import { WEATHER_CARD_BG, WeatherAtmosphere } from './WeatherAtmosphere';
@@ -14,6 +14,9 @@ interface NowFocusCardProps {
   weatherBadgeText: string;
   onOpenWeatherSheet: () => void;
   plan?: DayPlan;
+  targetBedTime: string;
+  caffeineCutoffTime: string;
+  onOpenBedtimeSheet: () => void;
   nowPlanMinutes: number;
   nowTimeStr: string;
   isRescheduling: boolean;
@@ -29,6 +32,9 @@ export function NowFocusCard({
   weatherBadgeText,
   onOpenWeatherSheet,
   plan,
+  targetBedTime,
+  caffeineCutoffTime,
+  onOpenBedtimeSheet,
   nowPlanMinutes,
   nowTimeStr,
   isRescheduling,
@@ -43,7 +49,13 @@ export function NowFocusCard({
     .filter((item) => item.status !== 'skipped')
     .map((item) => ({ item, ...toPlanRange(item.startTime, item.endTime, wakeTime) }));
   const doneCount = activeItems.filter(({ item }) => item.status === 'done').length;
-  const totalCount = activeItems.length;
+  const totalCount = plan?.items.length ?? 0;
+  const bedtime = targetBedTime || plan?.targetBedTime || '23:30';
+  const bedtimeLabel = formatCircadianClock(bedtime, wakeTime);
+  const minutesUntilBed = toPlanMinutes(bedtime, wakeTime) - nowPlanMinutes;
+  const bedtimeCue = minutesUntilBed < 0 ? '已过入睡时间'
+    : minutesUntilBed === 0 ? '已到入睡时间'
+    : minutesUntilBed <= 120 ? `还剩 ${formatDuration(minutesUntilBed)}` : '';
 
   const overdueItems = activeItems.filter(({ item, end }) =>
     (item.status === 'pending' || item.status === 'in_progress') && end <= nowPlanMinutes
@@ -136,23 +148,35 @@ export function NowFocusCard({
             onClick={onOpenWeatherSheet}
             aria-haspopup="dialog"
             aria-label={`天气设置，${weatherBadgeText}`}
-            className={`${secondaryPill} max-w-[calc(100%-4.5rem)]`}
+            className={`${secondaryPill} max-w-[calc(100%-5rem)]`}
           >
             <span className="truncate">{weatherBadgeText}</span>
           </button>
 
-          <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="inline-flex items-center gap-1.5 font-semibold">
-              {focusItem && (
-                <span className={`h-2 w-2 rounded-full ${isCurrentActive ? 'bg-emerald-300 motion-safe:animate-pulse' : 'bg-sky-200'}`} />
+          <div className="mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-2">
+            <time dateTime={nowTimeStr}
+              className="text-[38px] font-black leading-none tracking-tight text-white tabular-nums drop-shadow-[0_2px_12px_rgba(0,0,0,0.45)] sm:text-[42px]">
+              <span className="sr-only">当前时间 </span>{nowTimeStr}
+            </time>
+            <div className="flex min-w-0 flex-col items-start gap-1 rounded-2xl bg-slate-950/50 px-2.5 py-1.5 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-semibold">
+                {focusItem && (
+                  <span aria-hidden="true" className={`h-2 w-2 rounded-full ${isCurrentActive ? 'bg-emerald-300 motion-safe:animate-pulse' : 'bg-sky-200'}`} />
+                )}
+                {isCurrentActive ? '正在进行'
+                  : focusItem ? (nextItem ? '下一项' : '已过时间')
+                  : totalCount ? '今日完成' : '今日尚未排程'}
+              </span>
+              {(totalCount > 0 || nowPlanMinutes >= 1440) && (
+                <div className="flex flex-wrap gap-1 text-[11px]">
+                  {totalCount > 0 && (
+                    <span className="rounded-full bg-slate-950/35 px-1.5 py-0.5 font-semibold tabular-nums">{doneCount}/{totalCount} 已完成</span>
+                  )}
+                  {nowPlanMinutes >= 1440 && (
+                    <span className="rounded-full bg-violet-200/20 px-1.5 py-0.5 font-semibold text-violet-50">深夜节律</span>
+                  )}
+                </div>
               )}
-              {isCurrentActive ? '正在进行'
-                : focusItem ? (nextItem ? '下一项' : '已过时间')
-                : plan?.items.length ? '今日完成' : '今日尚未排程'}
-            </span>
-            <div className="inline-flex shrink-0 items-center gap-2 rounded-full bg-slate-950/50 px-2.5 py-1 font-mono text-[11px] font-semibold">
-              <span>{nowTimeStr}</span>
-              {plan && plan.items.length > 0 && <span>{doneCount}/{totalCount}</span>}
             </div>
           </div>
 
@@ -211,7 +235,7 @@ export function NowFocusCard({
             <div className="mt-3 py-1">
               <h2 className="text-lg font-bold">今天的安排都完成啦</h2>
               <p className="mt-1 text-xs text-white/95">
-                争取 {plan.targetBedTime} 前放下手机休息，明天继续保持舒服的节奏。
+                争取 {bedtimeLabel} 前放下手机休息，明天继续保持舒服的节奏。
               </p>
             </div>
           ) : (
@@ -226,12 +250,22 @@ export function NowFocusCard({
             </>
           )}
 
-          {plan && plan.items.length > 0 && (
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-white/20 pt-3 text-[11px] text-white/95">
-              <span>咖啡因截止 {plan.caffeineCutoffTime}</span>
-              <span>目标入睡 {plan.targetBedTime}</span>
-            </div>
-          )}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-white/20 pt-3 text-xs">
+            <span className="rounded-full bg-slate-950/45 px-2 py-1 font-medium tabular-nums">咖啡因截止 {caffeineCutoffTime}</span>
+            <button
+              type="button"
+              onClick={onOpenBedtimeSheet}
+              aria-haspopup="dialog"
+              className={`inline-flex min-h-9 items-center gap-1.5 rounded-full border bg-white/15 px-3 py-1.5 text-left font-semibold backdrop-blur-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${minutesUntilBed <= 0 ? 'border-amber-200/80' : 'border-white/25'}`}
+            >
+              <span aria-hidden="true">🌙</span>
+              <span className="tabular-nums drop-shadow-[0_1px_4px_rgba(0,0,0,0.7)]">
+                计划入睡 {bedtimeLabel}
+                {bedtimeCue && <span className="ml-1.5 text-[10px]">{bedtimeCue}</span>}
+              </span>
+              <Pencil aria-hidden="true" className="h-3 w-3 shrink-0" />
+            </button>
+          </div>
         </div>
       </section>
     </div>

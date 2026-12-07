@@ -1,5 +1,29 @@
-import { describe, expect, it } from 'vitest';
-import { parseVoiceCommand } from './voiceInput';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_AI_CONFIG } from './storage';
+import {
+  canTranscribeAudio, clearSystemSpeechBlocked, getMicStatus, isSystemSpeechBlocked,
+  markSystemSpeechBlocked, parseVoiceCommand, startVoiceInput,
+} from './voiceInput';
+
+const { getPlatform, nativeVoice } = vi.hoisted(() => ({
+  getPlatform: vi.fn(() => 'web'),
+  nativeVoice: {
+    addListener: vi.fn(),
+    cancelListening: vi.fn(),
+    getMicStatus: vi.fn(),
+    startListening: vi.fn(),
+  },
+}));
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: { getPlatform },
+  registerPlugin: () => nativeVoice,
+}));
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+});
 
 describe('parseVoiceCommand', () => {
   it.each([
@@ -42,5 +66,92 @@ describe('parseVoiceCommand', () => {
     expect(parseVoiceCommand('15:30', 600)).toMatchObject({
       title: '15:30', startTime: '15:30', durationMinutes: 30, category: 'custom',
     });
+  });
+});
+
+describe('Android voice input', () => {
+  it('reports app permission independently of speech service availability', async () => {
+    getPlatform.mockReturnValue('android');
+    nativeVoice.getMicStatus.mockResolvedValue({ permissionGranted: true, speechServiceAvailable: false });
+
+    await expect(getMicStatus()).resolves.toEqual({ permissionGranted: true, speechServiceAvailable: false });
+  });
+
+  it('forwards structured service rejection after releasing the hold', async () => {
+    getPlatform.mockReturnValue('android');
+    vi.stubGlobal('window', { clearTimeout });
+    const remove = vi.fn().mockResolvedValue(undefined);
+    const payload = {
+      code: 9,
+      message: '系统后台语音服务未向第三方开放（本应用麦克风权限已开启）',
+      serviceRejected: true,
+      permissionGranted: true,
+    };
+    nativeVoice.addListener.mockImplementation(async (name, listener) => {
+      if (name === 'voiceError') nativeVoice.startListening.mockImplementation(async () => listener(payload));
+      return { remove };
+    });
+    nativeVoice.cancelListening.mockResolvedValue(undefined);
+    const onError = vi.fn();
+    const onFinish = vi.fn();
+    const session = startVoiceInput({ onPartial: vi.fn(), onFinish, onError });
+
+    await vi.waitFor(() => expect(nativeVoice.startListening).toHaveBeenCalledOnce());
+    expect(onError).not.toHaveBeenCalled();
+    session.stop();
+
+    expect(onError).toHaveBeenCalledExactlyOnceWith(payload.message, {
+      serviceRejected: true,
+      permissionGranted: true,
+    });
+    expect(onFinish).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(remove).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('system speech block', () => {
+  it('persists the flag and removes it when cleared', async () => {
+    const entries = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => entries.get(key) ?? null,
+      setItem: (key: string, value: string) => entries.set(key, value),
+      removeItem: (key: string) => entries.delete(key),
+    });
+
+    expect(isSystemSpeechBlocked()).toBe(false);
+    markSystemSpeechBlocked();
+    expect(entries.get('rhythmai_sys_speech_blocked')).toBe('true');
+    vi.resetModules();
+    expect((await import('./voiceInput')).isSystemSpeechBlocked()).toBe(true);
+    clearSystemSpeechBlocked();
+    expect(isSystemSpeechBlocked()).toBe(false);
+  });
+
+  it('handles unavailable storage', () => {
+    vi.stubGlobal('localStorage', undefined);
+    expect(() => markSystemSpeechBlocked()).not.toThrow();
+    expect(isSystemSpeechBlocked()).toBe(false);
+    expect(() => clearSystemSpeechBlocked()).not.toThrow();
+  });
+});
+
+describe('canTranscribeAudio', () => {
+  const config = { ...DEFAULT_AI_CONFIG, model: 'text-only', apiKey: 'main-key' };
+
+  it.each(['GEMINI-2.5-flash', 'qwen-omni', 'gpt-audio'])('supports the %s audio chat model', (model) => {
+    expect(canTranscribeAudio({ ...config, model })).toBe(true);
+    expect(canTranscribeAudio({ ...config, model, apiKey: ' ' })).toBe(false);
+  });
+
+  it('rejects a text-only model and ignores a blank audio model', () => {
+    expect(canTranscribeAudio({ ...config, audioModel: ' ' })).toBe(false);
+  });
+
+  it('accepts any explicit transcription model with a usable key', () => {
+    const audio = { ...config, audioModel: 'FunAudioLLM/SenseVoiceSmall' };
+    expect(canTranscribeAudio(audio)).toBe(true);
+    expect(canTranscribeAudio({ ...audio, audioBaseUrl: 'https://api.siliconflow.cn/v1' })).toBe(false);
+    expect(canTranscribeAudio({ ...audio, apiKey: '', audioBaseUrl: 'https://api.siliconflow.cn/v1', audioApiKey: 'speech-key' })).toBe(true);
+    expect(canTranscribeAudio({ ...audio, apiKey: '' })).toBe(false);
   });
 });

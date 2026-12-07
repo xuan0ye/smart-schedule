@@ -1,19 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BellRing, CalendarClock, MoonStar, Palette, Sparkles, User, X } from 'lucide-react';
 import { AIChatSheet } from './components/AIChatSheet';
+import { BedtimeSheet } from './components/BedtimeSheet';
 import { NowFocusCard } from './components/NowFocusCard';
 import { OnboardingFlow } from './components/OnboardingFlow';
-import { ProfilePanel } from './components/ProfilePanel';
+import { ProfilePanel, type ProfileFocus } from './components/ProfilePanel';
 import { SleepPanel } from './components/SleepPanel';
 import { TaskEditModal } from './components/TaskEditModal';
 import { ThemeSheet } from './components/ThemeSheet';
 import { TimelineView } from './components/TimelineView';
 import { WellnessCard } from './components/WellnessCard';
 import type { AssistantAction } from './lib/aiChat';
-import { applyAssistantActions, undoAssistantPlan } from './lib/assistantActions';
+import { applyAssistantActions, undoAssistantBedtimeConfig, undoAssistantPlan } from './lib/assistantActions';
 import { WeatherSheet } from './components/WeatherSheet';
 import { rescheduleWithAI } from './lib/aiService';
-import { generateCircadianPlan, rescheduleRemainingCircadian, snoozeScheduleItem } from './lib/circadian';
+import { canRescheduleItem, generateCircadianPlan, rescheduleRemainingCircadian, snoozeScheduleItem } from './lib/circadian';
 import {
   fetchWidgetStatus,
   syncNativeWidgetAndLockscreen,
@@ -60,7 +61,9 @@ import {
   type WallpaperConfig,
 } from './lib/wallpaper';
 import {
+  computeCaffeineCutoff,
   formatChineseDate,
+  formatCircadianClock,
   getCircadianDayCutoffMinutes,
   getCurrentTimeStr,
   getNowPlanMinutes,
@@ -118,6 +121,12 @@ export function App() {
   const [sleepRecords, setSleepRecords] = useState<SleepRecord[]>(() => loadSleepRecords());
   const [habits, setHabits] = useState<HabitTemplate[]>(() => loadHabits());
   const [aiConfig, setAIConfig] = useState<AIConfig>(() => loadAIConfig());
+  const aiConfigRef = useRef(aiConfig);
+  const persistAIConfig = (next: AIConfig) => {
+    aiConfigRef.current = next;
+    saveAIConfig(next);
+    setAIConfig(next);
+  };
   const [notifPrefs, setNotifPrefs] = useState<NotificationPrefs>(() => loadNotifPrefs());
   const [dayPlans, setDayPlans] = useState<Record<string, DayPlan>>(() => {
     const stored = loadDayPlans();
@@ -158,15 +167,22 @@ export function App() {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
+  const [bedtimeSheetOpen, setBedtimeSheetOpen] = useState(false);
+  const bedtimeEdit = useRef<{ planDate: string; calendarDate: string }>(undefined);
+  const [profileFocus, setProfileFocus] = useState<ProfileFocus>();
+  const profileFocusNonce = useRef(0);
   const assistantUndoRevision = useRef(0);
   const [editingItem, setEditingItem] = useState<ScheduleItem | null>(null);
 
   const calendarToday = getTodayDateStr(now);
-  const today = resolveActivePlanDate(now, dayPlans, sleepRecords, aiConfig.targetBedTime);
+  const today = resolveActivePlanDate(now, dayPlans, sleepRecords, aiConfig.targetBedTime, bedtimeEdit.current);
   const todayPlan = dayPlans[today];
   const nowPlanMinutes = getNowPlanMinutes(now, today, todayPlan?.wakeTime);
   const nowTimeStr = getCurrentTimeStr(now);
-  const hasAIKey = Boolean(aiConfig.apiKey.trim());
+  const targetBedTime = todayPlan?.targetBedTime || aiConfig.targetBedTime || '23:30';
+  const caffeineCutoffTime = todayPlan?.caffeineCutoffTime ||
+    computeCaffeineCutoff(targetBedTime, aiConfig.caffeineCutoffHoursBeforeBed, todayPlan?.wakeTime);
+  const openBedtimeSheet = () => setBedtimeSheetOpen(true);
   const localWeather = weatherForCity(weather, customCity);
   const weatherDisplay = resolveDisplayedScene(localWeather, weatherPrefs.override);
   const weatherBadgeText = [
@@ -313,7 +329,6 @@ export function App() {
     setWeatherPrefs((prefs) => ({ ...prefs, customCity: city }));
   };
 
-  // Live clock every 15s
   useEffect(() => {
     const tick = () => {
       const nextNow = new Date();
@@ -322,7 +337,7 @@ export function App() {
         : nextNow);
     };
     tick();
-    const timer = window.setInterval(tick, 15000);
+    const timer = window.setInterval(tick, 5000);
     window.addEventListener('focus', tick);
     document.addEventListener('visibilitychange', tick);
     return () => {
@@ -396,6 +411,7 @@ export function App() {
         const current = prev[today];
         if (!current) return prev;
         const nextPlan = updater(current);
+        if (nextPlan === current) return prev;
         const nextMap = { ...prev, [today]: nextPlan };
         return nextMap;
       });
@@ -419,8 +435,7 @@ export function App() {
       targetBedTime: prefs.targetBedTime,
       userPersona: rolePreset.persona,
     };
-    setAIConfig(nextConfig);
-    saveAIConfig(nextConfig);
+    handleAIConfigChange(nextConfig);
 
     if (firstSetup) {
       const generated = generateCircadianPlan({
@@ -483,7 +498,8 @@ export function App() {
 
   const getAssistantContext = () => {
     const clock = new Date();
-    const date = resolveActivePlanDate(clock, plansRef.current, sleepRecords, aiConfig.targetBedTime);
+    const config = aiConfigRef.current;
+    const date = resolveActivePlanDate(clock, plansRef.current, sleepRecords, config.targetBedTime, bedtimeEdit.current);
     return {
       planDate: date,
       plan: plansRef.current[date],
@@ -491,18 +507,25 @@ export function App() {
       latestSleep: sleepRecords[0],
       weatherText: weatherBadgeText,
       nowTime: getCurrentTimeStr(clock),
-      aiConfig,
+      aiConfig: config,
     };
   };
 
   const executeAssistantActions = (actions: AssistantAction[], planDate: string) => {
     const clock = new Date();
-    const activeDate = resolveActivePlanDate(clock, plansRef.current, loadSleepRecords(), loadAIConfig().targetBedTime);
+    const beforeConfig = aiConfigRef.current;
+    const activeDate = resolveActivePlanDate(clock, plansRef.current, loadSleepRecords(), beforeConfig.targetBedTime, bedtimeEdit.current);
     if (activeDate !== planDate) {
       return { applied: [], failures: ['节律日已切换，请按当前日程重新发送这条请求。'] };
     }
     const before = plansRef.current[planDate];
-    const result = applyAssistantActions(actions, before, getNowPlanMinutes(clock, planDate), clock.toISOString());
+    const result = applyAssistantActions(
+      actions, before, getNowPlanMinutes(clock, planDate), clock.toISOString(), beforeConfig.caffeineCutoffHoursBeforeBed,
+    );
+    if (result.targetBedTime) {
+      bedtimeEdit.current = { planDate, calendarDate: getTodayDateStr(clock) };
+      persistAIConfig({ ...beforeConfig, targetBedTime: result.targetBedTime });
+    }
     const after = result.plan;
     if (after && after !== before) {
       commitPlans((plans) => ({ ...plans, [planDate]: after }));
@@ -512,16 +535,26 @@ export function App() {
       updateWellness((log) => ({ ...log, waterMl: log.waterMl + result.waterMl }), planDate);
     }
     const revision = assistantUndoRevision.current;
+    const canUndo = after !== before || result.waterMl > 0 ||
+      (result.targetBedTime && result.targetBedTime !== beforeConfig.targetBedTime);
     return {
       ...result,
-      undo: result.applied.length ? () => {
+      undo: canUndo ? () => {
         if (assistantUndoRevision.current !== revision) return '日程或数据已重置，无法撤销这次修改。';
         let reverted = false;
+        const config = aiConfigRef.current;
+        const restoredConfig = result.targetBedTime
+          ? undoAssistantBedtimeConfig(config, beforeConfig, result.targetBedTime)
+          : config;
+        if (restoredConfig && restoredConfig !== config) {
+          persistAIConfig(restoredConfig);
+          reverted = true;
+        }
         if (before && after && before !== after) {
           commitPlans((plans) => {
             const current = plans[planDate];
             if (!current) return plans;
-            const restored = undoAssistantPlan(current, before, after);
+            const restored = undoAssistantPlan(current, before, after, Boolean(restoredConfig));
             if (restored === current) return plans;
             reverted = true;
             return { ...plans, [planDate]: restored };
@@ -548,19 +581,22 @@ export function App() {
     }
 
     const requestNow = getNowPlanMinutes(new Date(), planDate, before.wakeTime);
+    const config = aiConfigRef.current;
     rescheduleInFlight.current = true;
     setIsRescheduling(true);
     try {
       let next = before;
-      if (hasAIKey) {
+      if (config.apiKey.trim()) {
         try {
-          next = await rescheduleWithAI({ plan: before, nowPlanMinutes: requestNow, aiConfig, userContext });
+          next = await rescheduleWithAI({ plan: before, nowPlanMinutes: requestNow, aiConfig: config, userContext });
         } catch {
           // A failed or invalid AI suggestion falls back to the built-in scheduler.
         }
       }
       const currentTime = new Date();
-      const activeDate = resolveActivePlanDate(currentTime, plansRef.current, loadSleepRecords(), loadAIConfig().targetBedTime);
+      const activeDate = resolveActivePlanDate(
+        currentTime, plansRef.current, loadSleepRecords(), aiConfigRef.current.targetBedTime, bedtimeEdit.current,
+      );
       if (activeDate !== planDate || plansRef.current[planDate] !== before) {
         showToast(`${prefix}日程已变化，可再次顺延。`);
         return;
@@ -713,9 +749,27 @@ export function App() {
     saveHabits(next);
   };
 
-  const handleAIConfigChange = (next: AIConfig) => {
-    setAIConfig(next);
-    saveAIConfig(next);
+  const handleAIConfigChange = (next: AIConfig, syncBedtime = false) => {
+    const previous = aiConfigRef.current;
+    const bedtimeChanged = next.targetBedTime !== previous.targetBedTime;
+    const cutoffChanged = next.caffeineCutoffHoursBeforeBed !== previous.caffeineCutoffHoursBeforeBed;
+    if (bedtimeChanged || cutoffChanged || syncBedtime) {
+      updateTodayPlan((plan) => {
+        const cutoff = computeCaffeineCutoff(next.targetBedTime, next.caffeineCutoffHoursBeforeBed, plan.wakeTime);
+        if (plan.targetBedTime === next.targetBedTime && plan.caffeineCutoffTime === cutoff) return plan;
+        return { ...plan, targetBedTime: next.targetBedTime, caffeineCutoffTime: cutoff, updatedAt: new Date().toISOString() };
+      });
+      if (bedtimeChanged || next.targetBedTime !== todayPlan?.targetBedTime) {
+        bedtimeEdit.current = { planDate: today, calendarDate: calendarToday };
+      }
+    }
+    persistAIConfig(next);
+  };
+
+  const handleUpdateTargetBedTime = (nextBedTime: string, reschedulePending = false) => {
+    handleAIConfigChange({ ...aiConfigRef.current, targetBedTime: nextBedTime }, true);
+    showToast(`已保存计划入睡 ${formatCircadianClock(nextBedTime, todayPlan?.wakeTime)}`);
+    if (reschedulePending) void handleRescheduleRemaining();
   };
 
   const handleNotifPrefsChange = (next: NotificationPrefs) => {
@@ -732,7 +786,9 @@ export function App() {
     setWellnessPrefs(loadWellnessPrefs());
     wellnessRef.current = loadWellnessLogs();
     setWellnessLogs(wellnessRef.current);
-    setAIConfig(loadAIConfig());
+    bedtimeEdit.current = undefined;
+    aiConfigRef.current = loadAIConfig();
+    setAIConfig(aiConfigRef.current);
     setNotifPrefs(loadNotifPrefs());
     const nextSurvey = loadSurveyPrefs();
     setSurveyPrefs(nextSurvey);
@@ -890,6 +946,9 @@ export function App() {
                 <>
                   <NowFocusCard
                     plan={todayPlan}
+                    targetBedTime={targetBedTime}
+                    caffeineCutoffTime={caffeineCutoffTime}
+                    onOpenBedtimeSheet={openBedtimeSheet}
                     nowPlanMinutes={nowPlanMinutes}
                     nowTimeStr={nowTimeStr}
                     weatherScene={weatherDisplay.scene}
@@ -940,6 +999,11 @@ export function App() {
                   aiConfig={aiConfig}
                   today={calendarToday}
                   isRescheduling={isRescheduling}
+                  targetBedTime={targetBedTime}
+                  caffeineCutoffHoursBeforeBed={aiConfig.caffeineCutoffHoursBeforeBed}
+                  planWakeTime={todayPlan?.wakeTime}
+                  onChangeTargetBedTime={handleUpdateTargetBedTime}
+                  onOpenBedtimeSheet={openBedtimeSheet}
                   onSaveSleep={handleSaveSleep}
                   onDeleteSleep={handleDeleteSleep}
                   onGoSettings={() => setActiveTab('profile')}
@@ -948,6 +1012,8 @@ export function App() {
 
               {activeTab === 'profile' && (
                 <ProfilePanel
+                  focusSection={profileFocus}
+                  planWakeTime={todayPlan?.wakeTime}
                   habits={habits}
                   aiConfig={aiConfig}
                   notifPrefs={notifPrefs}
@@ -961,6 +1027,7 @@ export function App() {
                   onOpenWallpaperSheet={() => setThemeSheetOpen(true)}
                   onChangeHabits={handleHabitsChange}
                   onChangeAIConfig={handleAIConfigChange}
+                  onChangeTargetBedTime={handleUpdateTargetBedTime}
                   onChangeNotifPrefs={handleNotifPrefsChange}
                   onDataImported={handleReloadAll}
                   onRestartSurvey={() => setShowOnboarding(true)}
@@ -1001,7 +1068,10 @@ export function App() {
                   return (
                     <button
                       key={tab.id}
-                      onClick={() => setActiveTab(tab.id)}
+                      onClick={() => {
+                        if (tab.id !== 'profile') setProfileFocus(undefined);
+                        setActiveTab(tab.id);
+                      }}
                       className={`relative flex flex-col items-center justify-center gap-0.5 rounded-[22px] py-2 ${
                         active ? 'liquid-btn-soft' : 'text-[var(--text-muted)]'
                       }`}
@@ -1029,6 +1099,11 @@ export function App() {
             <AIChatSheet
               open={chatOpen}
               onClose={() => setChatOpen(false)}
+              onOpenAudioSettings={() => {
+                setChatOpen(false);
+                setProfileFocus({ section: 'ai', openAudio: true, nonce: ++profileFocusNonce.current });
+                setActiveTab('profile');
+              }}
               model={aiConfig.apiKey.trim() ? aiConfig.model : '本地模式'}
               getContext={getAssistantContext}
               executeActions={executeAssistantActions}
@@ -1058,6 +1133,22 @@ export function App() {
               onClearWallpaper={handleClearWallpaper}
               onClose={() => setThemeSheetOpen(false)}
             />
+
+            {bedtimeSheetOpen && (
+              <BedtimeSheet
+                key={today}
+                targetBedTime={targetBedTime}
+                caffeineCutoffHoursBeforeBed={aiConfig.caffeineCutoffHoursBeforeBed}
+                wakeTime={todayPlan?.wakeTime}
+                nowPlanMinutes={nowPlanMinutes}
+                canReschedule={!isRescheduling && Boolean(todayPlan?.items.some(canRescheduleItem))}
+                onSave={(time, reschedule) => {
+                  setBedtimeSheetOpen(false);
+                  handleUpdateTargetBedTime(time, reschedule);
+                }}
+                onClose={() => setBedtimeSheetOpen(false)}
+              />
+            )}
 
             {weatherSheetOpen && (
               <WeatherSheet
