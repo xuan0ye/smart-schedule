@@ -32,8 +32,8 @@ export const AI_PROVIDER_PRESETS: Record<
     label: '通义千问 (阿里云百炼)',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     defaultModel: 'qwen-plus',
-    defaultVisionModel: 'qwen-vl-max',
-    hint: '国内直连稳定，同时原生支持华为手环截图识图（qwen-vl-max）',
+    defaultVisionModel: 'qwen-vl-plus',
+    hint: '国内直连稳定；识图推荐 qwen-vl-plus / qwen-vl-max / qwen2.5-vl-72b-instruct',
   },
   doubao: {
     label: '豆包 (火山引擎)',
@@ -187,7 +187,7 @@ export const DEFAULT_AI_CONFIG: AIConfig = {
   baseUrl: AI_PROVIDER_PRESETS.qwen.baseUrl,
   apiKey: '',
   model: AI_PROVIDER_PRESETS.qwen.defaultModel,
-  visionBaseUrl: AI_PROVIDER_PRESETS.qwen.baseUrl,
+  visionBaseUrl: '',
   visionApiKey: '',
   visionModel: AI_PROVIDER_PRESETS.qwen.defaultVisionModel,
   userPersona:
@@ -281,7 +281,17 @@ export function saveDayPlans(plans: Record<string, DayPlan>): void {
 }
 
 export function loadAIConfig(): AIConfig {
-  return { ...DEFAULT_AI_CONFIG, ...safeRead<Partial<AIConfig>>(KEYS.aiConfig, {}) };
+  const merged = { ...DEFAULT_AI_CONFIG, ...safeRead<Partial<AIConfig>>(KEYS.aiConfig, {}) };
+  // Heal stale default visionBaseUrl from v1 when user changed main baseUrl without setting a separate vision key
+  if (
+    merged.provider !== 'deepseek' &&
+    !merged.visionApiKey?.trim() &&
+    merged.visionBaseUrl === AI_PROVIDER_PRESETS.qwen.baseUrl &&
+    merged.baseUrl !== AI_PROVIDER_PRESETS.qwen.baseUrl
+  ) {
+    merged.visionBaseUrl = '';
+  }
+  return merged;
 }
 
 export function saveAIConfig(config: AIConfig): void {

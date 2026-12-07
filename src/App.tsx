@@ -240,7 +240,11 @@ export function App() {
           setInAppAlert(null);
           showToast('AI 已为你重新平衡今天剩下的时间！');
           return;
-        } catch {
+        } catch (err) {
+          showToast(
+            `AI 重排调用失败（${err instanceof Error ? err.message : '接口异常'}），已自动改用内置节律算法重排。`,
+            'warn'
+          );
           // Fallback to deterministic circadian rescheduler below
         }
       }

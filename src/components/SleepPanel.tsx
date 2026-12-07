@@ -30,28 +30,42 @@ interface SleepPanelProps {
   onGoSettings: () => void;
 }
 
-function compressImageToDataUrl(file: File, maxDim = 1200): Promise<string> {
+function compressImageToDataUrl(file: File, maxDim = 1080): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
+      const rawDataUrl = String(reader.result || '');
+      if (!rawDataUrl) {
+        reject(new Error('图片内容为空'));
+        return;
+      }
       const img = new Image();
+      const timer = window.setTimeout(() => resolve(rawDataUrl), 6000);
       img.onload = () => {
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(String(reader.result));
-          return;
+        window.clearTimeout(timer);
+        try {
+          const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(rawDataUrl);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/jpeg', 0.82));
+        } catch {
+          resolve(rawDataUrl);
         }
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.85));
       };
-      img.onerror = () => reject(new Error('图片读取失败'));
-      img.src = String(reader.result);
+      img.onerror = () => {
+        window.clearTimeout(timer);
+        resolve(rawDataUrl);
+      };
+      img.src = rawDataUrl;
     };
-    reader.onerror = () => reject(new Error('文件读取失败'));
+    reader.onerror = () => reject(new Error('读取相册图片失败，请确认已允许存储/相册权限'));
     reader.readAsDataURL(file);
   });
 }
@@ -234,7 +248,7 @@ export function SleepPanel({
 
         {parseMessage && (
           <div
-            className={`mt-2.5 rounded-xl px-3 py-2 text-xs leading-relaxed ${
+            className={`mt-2.5 break-all rounded-xl px-3 py-2 text-xs leading-relaxed ${
               parseMessage.type === 'ok'
                 ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200'
                 : 'bg-rose-50 text-rose-700 ring-1 ring-rose-200'

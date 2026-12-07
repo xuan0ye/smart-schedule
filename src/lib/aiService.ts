@@ -31,14 +31,16 @@ const VALID_CATEGORIES: TaskCategory[] = [
 ];
 
 function extractJsonBlock(rawText: string): string {
-  const fenced = rawText.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  // Strip <think>...</think> reasoning blocks emitted by Qwen3/DeepSeek-R1/thinking models
+  const cleaned = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenced && fenced[1]) return fenced[1].trim();
-  const firstBrace = rawText.indexOf('{');
-  const lastBrace = rawText.lastIndexOf('}');
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
   if (firstBrace !== -1 && lastBrace > firstBrace) {
-    return rawText.slice(firstBrace, lastBrace + 1);
+    return cleaned.slice(firstBrace, lastBrace + 1);
   }
-  return rawText.trim();
+  return cleaned;
 }
 
 function normalizeHHMM(val: unknown, fallback: string): string {
@@ -68,27 +70,47 @@ async function callOpenAICompatible(params: {
   model: string;
   messages: unknown[];
   temperature?: number;
+  maxTokens?: number;
 }): Promise<string> {
   if (!params.apiKey.trim()) {
     throw new Error('请先在「设置」中填入大模型 API Key');
   }
-  const endpoint = `${params.baseUrl.replace(/\/+$/, '')}/chat/completions`;
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${params.apiKey.trim()}`,
-    },
-    body: JSON.stringify({
-      model: params.model.trim(),
-      messages: params.messages,
-      temperature: params.temperature ?? 0.3,
-    }),
-  });
+  const normalizedBase = params.baseUrl.trim().replace(/\/+$/, '');
+  const endpoint = normalizedBase.endsWith('/chat/completions')
+    ? normalizedBase
+    : `${normalizedBase}/chat/completions`;
+
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 55000);
+
+  let response: Response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${params.apiKey.trim()}`,
+      },
+      body: JSON.stringify({
+        model: params.model.trim(),
+        messages: params.messages,
+        temperature: params.temperature ?? 0.3,
+        max_tokens: params.maxTokens ?? 4096,
+      }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('模型请求超时（超过 55 秒），请检查网络或更换响应更快的模型');
+    }
+    throw new Error(`网络请求失败：${err instanceof Error ? err.message : '无法连接接口'}`);
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
-    throw new Error(`模型接口返回 ${response.status}: ${errText.slice(0, 180) || response.statusText}`);
+    throw new Error(`接口返回 ${response.status}（模型 ${params.model.trim()}）：${errText.slice(0, 260) || response.statusText}`);
   }
 
   const data = (await response.json()) as {
@@ -113,8 +135,37 @@ export async function testAIConnection(config: AIConfig): Promise<string> {
       { role: 'user', content: '请只回复“连接成功”四个字。' },
     ],
     temperature: 0,
+    maxTokens: 64,
   });
-  return reply.trim().slice(0, 40) || '连接成功';
+  return reply.replace(/<think>[\s\S]*?<\/think>/gi, '').trim().slice(0, 40) || '连接成功';
+}
+
+// Tiny 16x16 solid PNG for testing whether the configured Vision model accepts image_url
+const TEST_VISION_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGP4z8BAEmIY1TCqYfgZAACn+QH/8f1c7AAAAABJRU5ErkJggg==';
+
+export async function testVisionConnection(config: AIConfig): Promise<string> {
+  const visionBaseUrl = (config.visionBaseUrl?.trim() || config.baseUrl).trim();
+  const visionApiKey = (config.visionApiKey?.trim() || config.apiKey).trim();
+  const visionModel = (config.visionModel?.trim() || config.model).trim();
+
+  const reply = await callOpenAICompatible({
+    baseUrl: visionBaseUrl,
+    apiKey: visionApiKey,
+    model: visionModel,
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: '这是一张测试图片。如果你能看到图片，请只回复“识图正常”四个字。' },
+          { type: 'image_url', image_url: { url: TEST_VISION_PNG } },
+        ],
+      },
+    ],
+    temperature: 0,
+    maxTokens: 64,
+  });
+  return reply.replace(/<think>[\s\S]*?<\/think>/gi, '').trim().slice(0, 40) || '识图正常';
 }
 
 export async function generateScheduleWithAI(params: {
@@ -369,23 +420,17 @@ export async function parseHuaweiSleepScreenshot(
   imageDataUrl: string,
   aiConfig: AIConfig
 ): Promise<ParsedSleepResult> {
-  const visionBaseUrl = (aiConfig.visionBaseUrl || aiConfig.baseUrl).trim();
-  const visionApiKey = (aiConfig.visionApiKey || aiConfig.apiKey).trim();
-  const visionModel = (aiConfig.visionModel || aiConfig.model).trim();
+  const visionBaseUrl = (aiConfig.visionBaseUrl?.trim() || aiConfig.baseUrl).trim();
+  const visionApiKey = (aiConfig.visionApiKey?.trim() || aiConfig.apiKey).trim();
+  const visionModel = (aiConfig.visionModel?.trim() || aiConfig.model).trim();
 
   if (!visionApiKey) {
-    throw new Error('请先在「设置」里填写支持识图的大模型 API Key（如通义千问 qwen-vl-max / Gemini / GPT-4o-mini）');
+    throw new Error('请先在「设置」里填写支持识图的大模型 API Key（如通义千问 qwen-vl-plus / Gemini / GPT-4o-mini）');
   }
 
-  const raw = await callOpenAICompatible({
-    baseUrl: visionBaseUrl,
-    apiKey: visionApiKey,
-    model: visionModel,
-    messages: [
-      {
-        role: 'system',
-        content: `你是睡眠数据提取助手，专门识别华为运动健康（Huawei Health）等手环 App 的睡眠详情截图。
-请准确读取截图中的入睡时间、起床时间、总睡眠时长、睡眠评分、深睡时长、浅睡时长、快速眼动(REM)时长、清醒次数，并只输出 JSON：
+  // Put instructions inside the user multimodal turn for maximum compatibility across DashScope VL / OpenAI / Gemini gateways
+  const promptText = `你是睡眠数据提取助手，请准确识别这张华为运动健康（Huawei Health）等手环 App 睡眠详情截图中的：入睡时间、起床时间、总睡眠时长（分钟）、睡眠评分（0-100）、深睡时长（分钟）、浅睡时长（分钟）、快速眼动REM时长（分钟）、清醒次数。
+请严格只输出以下格式的 JSON（不要输出任何额外解释文字）：
 {
   "bedTime": "HH:mm",
   "wakeTime": "HH:mm",
@@ -397,17 +442,23 @@ export async function parseHuaweiSleepScreenshot(
   "awakeCount": 1,
   "summary": "1句话简述昨晚睡眠特点"
 }
-如果某项在截图中没有出现，省略该字段或给合理推算值，务必保证 bedTime 和 wakeTime 为 24 小时制 HH:mm。`,
-      },
+注意：bedTime 和 wakeTime 必须是 24 小时制 HH:mm；如果截图中没有某一项，省略该字段即可。`;
+
+  const raw = await callOpenAICompatible({
+    baseUrl: visionBaseUrl,
+    apiKey: visionApiKey,
+    model: visionModel,
+    messages: [
       {
         role: 'user',
         content: [
-          { type: 'text', text: '请识别这张华为手环/运动健康睡眠截图中的睡眠数据，只返回 JSON。' },
           { type: 'image_url', image_url: { url: imageDataUrl } },
+          { type: 'text', text: promptText },
         ],
       },
     ],
     temperature: 0.1,
+    maxTokens: 1024,
   });
 
   const parsed = JSON.parse(extractJsonBlock(raw)) as Partial<ParsedSleepResult>;

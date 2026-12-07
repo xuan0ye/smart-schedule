@@ -11,7 +11,7 @@ import {
   Smartphone,
   Upload,
 } from 'lucide-react';
-import { testAIConnection } from '../lib/aiService';
+import { testAIConnection, testVisionConnection } from '../lib/aiService';
 import { isNativeAndroid } from '../lib/nativeBridge';
 import {
   getWebNotificationStatus,
@@ -40,7 +40,10 @@ export function SettingsPanel({
   onDataImported,
 }: SettingsPanelProps) {
   const [showKey, setShowKey] = useState(false);
-  const [testing, setTesting] = useState(false);
+  const [showSeparateVision, setShowSeparateVision] = useState(
+    () => Boolean(aiConfig.visionApiKey?.trim()) || (Boolean(aiConfig.visionBaseUrl?.trim()) && aiConfig.visionBaseUrl.trim() !== aiConfig.baseUrl.trim())
+  );
+  const [testing, setTesting] = useState<'text' | 'vision' | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [notifMsg, setNotifMsg] = useState<string | null>(null);
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
@@ -54,29 +57,49 @@ export function SettingsPanel({
 
   const handleSelectProvider = (provider: AIProviderPreset) => {
     const p = AI_PROVIDER_PRESETS[provider];
+    const needSeparate = provider === 'deepseek';
+    setShowSeparateVision(needSeparate);
     onChangeAIConfig({
       ...aiConfig,
       provider,
       baseUrl: p.baseUrl,
       model: p.defaultModel,
-      visionBaseUrl: provider === 'deepseek' ? AI_PROVIDER_PRESETS.qwen.baseUrl : p.baseUrl,
+      visionBaseUrl: needSeparate ? AI_PROVIDER_PRESETS.qwen.baseUrl : '',
+      visionApiKey: needSeparate ? aiConfig.visionApiKey : '',
       visionModel: p.defaultVisionModel,
     });
   };
 
   const handleTestAPI = async () => {
-    setTesting(true);
+    setTesting('text');
     setTestResult(null);
     try {
       const reply = await testAIConnection(aiConfig);
-      setTestResult({ ok: true, msg: `测试通过：${reply}` });
+      setTestResult({ ok: true, msg: `排程模型（${aiConfig.model}）测试通过：${reply}` });
     } catch (err) {
       setTestResult({
         ok: false,
         msg: err instanceof Error ? err.message : '连接失败，请检查 Base URL、Key 和模型名',
       });
     } finally {
-      setTesting(false);
+      setTesting(null);
+    }
+  };
+
+  const handleTestVision = async () => {
+    setTesting('vision');
+    setTestResult(null);
+    try {
+      const reply = await testVisionConnection(aiConfig);
+      const effectiveModel = (aiConfig.visionModel || aiConfig.model).trim();
+      setTestResult({ ok: true, msg: `识图模型（${effectiveModel}）测试通过：${reply}` });
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        msg: err instanceof Error ? err.message : '识图测试失败，请检查识图模型名是否支持图片输入',
+      });
+    } finally {
+      setTesting(null);
     }
   };
 
@@ -160,7 +183,13 @@ export function SettingsPanel({
             <input
               type="url"
               value={aiConfig.baseUrl}
-              onChange={(e) => onChangeAIConfig({ ...aiConfig, baseUrl: e.target.value })}
+              onChange={(e) =>
+                onChangeAIConfig({
+                  ...aiConfig,
+                  baseUrl: e.target.value,
+                  visionBaseUrl: showSeparateVision ? aiConfig.visionBaseUrl : '',
+                })
+              }
               className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs outline-none focus:border-blue-500 focus:bg-white"
             />
           </div>
@@ -206,41 +235,98 @@ export function SettingsPanel({
             </div>
           </div>
 
-          {aiConfig.provider === 'deepseek' && (
+          {aiConfig.provider === 'qwen' && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-slate-500">百炼常用识图模型：</span>
+              {['qwen-vl-plus', 'qwen-vl-max', 'qwen2.5-vl-72b-instruct', 'qwen3-vl-plus'].map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => onChangeAIConfig({ ...aiConfig, visionModel: m })}
+                  className={`rounded-lg px-2 py-0.5 font-mono text-[10px] font-medium transition ${
+                    aiConfig.visionModel === m
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <label className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-[11px]">
+            <span className="font-medium text-slate-600">
+              为手环截图识图单独指定接口地址与 Key（关闭则自动复用上方地址和 Key）
+            </span>
+            <input
+              type="checkbox"
+              checked={showSeparateVision}
+              onChange={(e) => {
+                const enabled = e.target.checked;
+                setShowSeparateVision(enabled);
+                if (!enabled) {
+                  onChangeAIConfig({ ...aiConfig, visionBaseUrl: '', visionApiKey: '' });
+                }
+              }}
+              className="ml-2 h-4 w-4 shrink-0 accent-blue-600"
+            />
+          </label>
+
+          {showSeparateVision && (
             <div className="space-y-2 rounded-2xl border border-amber-200 bg-amber-50/70 p-3">
               <p className="text-[11px] font-semibold text-amber-900">
-                可选：单独配置识图接口（因 DeepSeek 文本模型不支持图片，可用通义千问/Gemini Key 专门识别华为睡眠截图）
+                单独识图接口（仅当主模型不支持图片时开启；留空则复用主接口）
               </p>
               <input
                 type="url"
                 value={aiConfig.visionBaseUrl}
                 onChange={(e) => onChangeAIConfig({ ...aiConfig, visionBaseUrl: e.target.value })}
-                placeholder="识图接口 Base URL"
+                placeholder="识图接口 Base URL（留空复用主 Base URL）"
                 className="w-full rounded-xl border border-amber-200 bg-white px-2.5 py-1.5 font-mono text-[11px] outline-none"
               />
               <input
                 type="password"
                 value={aiConfig.visionApiKey}
                 onChange={(e) => onChangeAIConfig({ ...aiConfig, visionApiKey: e.target.value })}
-                placeholder="识图专用 API Key（留空则复用上方 Key）"
+                placeholder="识图专用 API Key（留空复用主 Key）"
                 className="w-full rounded-xl border border-amber-200 bg-white px-2.5 py-1.5 font-mono text-[11px] outline-none"
               />
             </div>
           )}
 
-          <button
-            type="button"
-            disabled={testing}
-            onClick={handleTestAPI}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-2xl bg-blue-600 py-2.5 text-xs font-semibold text-white active:scale-95 disabled:opacity-60"
-          >
-            {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-            测试大模型连通性
-          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={testing !== null}
+              onClick={handleTestAPI}
+              className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-blue-600 py-2.5 text-xs font-semibold text-white active:scale-95 disabled:opacity-60"
+            >
+              {testing === 'text' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <CheckCircle2 className="h-3.5 w-3.5" />
+              )}
+              测试排程模型
+            </button>
+            <button
+              type="button"
+              disabled={testing !== null}
+              onClick={handleTestVision}
+              className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-slate-900 py-2.5 text-xs font-semibold text-white active:scale-95 disabled:opacity-60"
+            >
+              {testing === 'vision' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <CheckCircle2 className="h-3.5 w-3.5" />
+              )}
+              测试识图模型
+            </button>
+          </div>
 
           {testResult && (
             <div
-              className={`rounded-xl px-3 py-2 text-xs ${
+              className={`rounded-xl px-3 py-2 text-xs break-all leading-relaxed ${
                 testResult.ok ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-700'
               }`}
             >
