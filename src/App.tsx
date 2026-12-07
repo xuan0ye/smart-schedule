@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { BellRing, CalendarClock, MoonStar, User, X } from 'lucide-react';
+import { BellRing, CalendarClock, MoonStar, Palette, User, X } from 'lucide-react';
 import { NowFocusCard } from './components/NowFocusCard';
 import { OnboardingFlow } from './components/OnboardingFlow';
 import { ProfilePanel } from './components/ProfilePanel';
 import { SleepPanel } from './components/SleepPanel';
 import { TaskEditModal } from './components/TaskEditModal';
+import { ThemeSheet } from './components/ThemeSheet';
 import { TimelineView } from './components/TimelineView';
 import { generateScheduleWithAI, rescheduleWithAI } from './lib/aiService';
 import { generateCircadianPlan, rescheduleRemainingCircadian } from './lib/circadian';
@@ -30,6 +31,12 @@ import {
   saveSleepRecords,
   saveSurveyPrefs,
 } from './lib/storage';
+import {
+  applyThemeToDocument,
+  loadThemePreference,
+  saveThemePreference,
+  type ThemePreference,
+} from './lib/themes';
 import {
   formatChineseDate,
   getCurrentTimeStr,
@@ -57,6 +64,8 @@ export function App() {
 
   const [surveyPrefs, setSurveyPrefs] = useState<SurveyPreferences | null>(() => loadSurveyPrefs());
   const [showOnboarding, setShowOnboarding] = useState<boolean>(() => !loadSurveyPrefs()?.completed);
+  const [themePref, setThemePref] = useState<ThemePreference>(() => loadThemePreference());
+  const [themeSheetOpen, setThemeSheetOpen] = useState(false);
 
   const [sleepRecords, setSleepRecords] = useState<SleepRecord[]>(() => loadSleepRecords());
   const [habits, setHabits] = useState<HabitTemplate[]>(() => loadHabits());
@@ -103,6 +112,21 @@ export function App() {
     const t = window.setTimeout(() => setToast(null), 4800);
     return () => window.clearTimeout(t);
   }, [toast]);
+
+  useEffect(() => {
+    applyThemeToDocument(themePref);
+    if (themePref !== 'system' || typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => applyThemeToDocument('system');
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, [themePref]);
+
+  const handleSelectTheme = (next: ThemePreference) => {
+    setThemePref(next);
+    saveThemePreference(next);
+    applyThemeToDocument(next);
+  };
 
   // Live clock every 15s
   useEffect(() => {
@@ -449,52 +473,73 @@ export function App() {
     ).length || 0;
 
   return (
-    <div className="min-h-screen bg-[#F6F5F1] text-slate-900">
+    <div className="app-ambient-shell min-h-screen">
       <div className="mx-auto flex min-h-screen max-w-md flex-col">
         {/* Clean Minimal Header */}
-        <header className="pt-safe sticky top-0 z-30 border-b border-slate-200/60 bg-[#F6F5F1]/90 px-4 py-3 backdrop-blur-md">
+        <header
+          className="pt-safe sticky top-0 z-30 border-b border-[var(--border)] px-4 py-3 backdrop-blur-md"
+          style={{ backgroundColor: 'var(--surface-glass)' }}
+        >
           <div className="flex items-center justify-between">
             <div>
-              <h1 className="text-base font-extrabold tracking-tight text-slate-900">朝夕智排</h1>
-              <p className="text-[11px] font-medium text-slate-500">{formatChineseDate(today)}</p>
+              <h1 className="text-base font-bold tracking-tight text-[var(--text)]">朝夕智排</h1>
+              <p className="text-[11px] font-medium text-[var(--text-muted)]">{formatChineseDate(today)}</p>
             </div>
-            {activeTab === 'today' && (
+            <div className="flex items-center gap-2">
+              {activeTab === 'today' && (
+                <button
+                  onClick={() => setActiveTab('sleep')}
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] active:scale-95"
+                >
+                  <MoonStar className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                  {sleepRecords.some((r) => r.date === today) ? '更新睡眠' : '记睡眠'}
+                </button>
+              )}
               <button
-                onClick={() => setActiveTab('sleep')}
-                className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs active:scale-95"
+                type="button"
+                onClick={() => setThemeSheetOpen(true)}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] active:scale-95"
+                title="切换主题"
+                aria-label="切换主题"
               >
-                <MoonStar className="h-3.5 w-3.5 text-indigo-500" />
-                {sleepRecords.some((r) => r.date === today) ? '更新睡眠' : '记睡眠'}
+                <Palette className="h-4 w-4" />
               </button>
-            )}
+            </div>
           </div>
         </header>
 
         {/* In-App Alert Banner */}
         {inAppAlert && (
-          <div className="mx-4 mt-3 rounded-2xl border border-blue-300 bg-blue-600 p-3.5 text-white shadow-lg">
+          <div
+            className="mx-4 mt-3 rounded-2xl border p-3.5 shadow-md"
+            style={{
+              backgroundColor: 'var(--accent)',
+              borderColor: 'var(--accent)',
+              color: 'var(--accent-fg)',
+            }}
+          >
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-start gap-2">
-                <BellRing className="mt-0.5 h-4 w-4 shrink-0 animate-bounce text-amber-300" />
+                <BellRing className="mt-0.5 h-4 w-4 shrink-0" />
                 <div>
                   <p className="text-xs font-bold">{inAppAlert.title}</p>
-                  <p className="mt-0.5 text-[11px] text-blue-100">{inAppAlert.body}</p>
+                  <p className="mt-0.5 text-[11px] opacity-85">{inAppAlert.body}</p>
                 </div>
               </div>
-              <button onClick={() => setInAppAlert(null)} className="text-blue-200 hover:text-white">
+              <button onClick={() => setInAppAlert(null)} className="opacity-75 hover:opacity-100">
                 <X className="h-4 w-4" />
               </button>
             </div>
             <div className="mt-2.5 flex gap-2">
               <button
                 onClick={() => handleToggleDone(inAppAlert.taskId)}
-                className="rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-blue-700"
+                className="rounded-xl bg-[var(--surface)] px-3 py-1.5 text-xs font-bold text-[var(--text)]"
               >
                 打卡完成
               </button>
               <button
                 onClick={handleRescheduleRemaining}
-                className="rounded-xl bg-blue-500 px-3 py-1.5 text-xs font-semibold text-white ring-1 ring-white/30"
+                className="rounded-xl border border-current/30 px-3 py-1.5 text-xs font-semibold"
               >
                 重排剩余
               </button>
@@ -506,9 +551,20 @@ export function App() {
         {toast && (
           <div className="fixed left-1/2 top-16 z-40 w-[calc(100%-2rem)] max-w-sm -translate-x-1/2">
             <div
-              className={`rounded-2xl px-4 py-2.5 text-xs font-semibold shadow-lg ${
-                toast.kind === 'warn' ? 'bg-amber-900 text-amber-50' : 'bg-slate-900 text-white'
-              }`}
+              className="rounded-2xl border px-4 py-2.5 text-xs font-semibold shadow-lg"
+              style={
+                toast.kind === 'warn'
+                  ? {
+                      backgroundColor: 'var(--warn-bg)',
+                      borderColor: 'var(--warn-border)',
+                      color: 'var(--warn-text)',
+                    }
+                  : {
+                      backgroundColor: 'var(--accent)',
+                      borderColor: 'var(--accent)',
+                      color: 'var(--accent-fg)',
+                    }
+              }
             >
               {toast.text}
             </div>
@@ -570,6 +626,8 @@ export function App() {
               habits={habits}
               aiConfig={aiConfig}
               notifPrefs={notifPrefs}
+              themePref={themePref}
+              onChangeTheme={handleSelectTheme}
               onChangeHabits={handleHabitsChange}
               onChangeAIConfig={handleAIConfigChange}
               onChangeNotifPrefs={handleNotifPrefsChange}
@@ -580,7 +638,10 @@ export function App() {
         </main>
 
         {/* Simplified 3-Tab Bottom Bar */}
-        <nav className="pb-safe fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200/70 bg-white/95 backdrop-blur-md">
+        <nav
+          className="pb-safe fixed bottom-0 left-0 right-0 z-30 border-t border-[var(--border)] backdrop-blur-md"
+          style={{ backgroundColor: 'var(--surface-glass)' }}
+        >
           <div className="mx-auto grid max-w-md grid-cols-3 px-4 pt-2">
             {(
               [
@@ -595,14 +656,16 @@ export function App() {
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`relative flex flex-col items-center gap-0.5 rounded-2xl py-1.5 transition ${
-                    active ? 'text-blue-600' : 'text-slate-400 hover:text-slate-600'
-                  }`}
+                  className="relative flex flex-col items-center gap-0.5 rounded-2xl py-1.5 transition"
+                  style={{ color: active ? 'var(--accent-text)' : 'var(--text-muted)' }}
                 >
                   <div className="relative">
-                    <Icon className={`h-5 w-5 ${active ? 'stroke-[2.4]' : 'stroke-[1.9]'}`} />
+                    <Icon className={`h-5 w-5 ${active ? 'stroke-[2.3]' : 'stroke-[1.8]'}`} />
                     {tab.badge > 0 && (
-                      <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold text-white">
+                      <span
+                        className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-bold text-white"
+                        style={{ backgroundColor: 'var(--warn-accent)' }}
+                      >
                         {tab.badge}
                       </span>
                     )}
@@ -622,6 +685,13 @@ export function App() {
           defaultStartTime={minutesToTime(Math.min(22 * 60, Math.round((nowMinutes + 15) / 5) * 5))}
           onClose={() => setModalOpen(false)}
           onSave={handleSaveTaskModal}
+        />
+
+        <ThemeSheet
+          open={themeSheetOpen}
+          preference={themePref}
+          onSelect={handleSelectTheme}
+          onClose={() => setThemeSheetOpen(false)}
         />
       </div>
     </div>

@@ -12,7 +12,6 @@ import {
   RefreshCw,
   RotateCcw,
   SkipForward,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { CATEGORY_META } from '../lib/circadian';
@@ -66,64 +65,59 @@ export function TimelineView({
 
   return (
     <div className="space-y-3">
-      {/* Compact, low-pressure action bar */}
-      <div className="rounded-2xl border border-slate-200/70 bg-white p-3 shadow-2xs">
-        <div className="flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => setShowSummary((v) => !v)}
-            className="inline-flex items-center gap-1.5 text-left"
-          >
-            <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">
-              <Sparkles className="h-3 w-3" />
-              {plan.energySummary}
-            </span>
-            <span className="text-[11px] text-slate-400">
-              {showSummary ? '收起建议' : '看今日建议'}
-            </span>
-          </button>
-          <span className="text-[11px] text-slate-400">起床 {plan.wakeTime}</span>
-        </div>
+      {/* Quiet Schedule Toolbar */}
+      <div className="flex items-center justify-between gap-2 px-0.5 pt-1">
+        <button
+          type="button"
+          onClick={() => setShowSummary((v) => !v)}
+          className="inline-flex items-center gap-1.5 text-left"
+        >
+          <span className="text-xs font-bold text-[var(--text)]">今日时间轴</span>
+          <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-text)]">
+            {plan.energySummary}
+          </span>
+        </button>
 
-        {showSummary && (
-          <p className="mt-2 rounded-xl bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-600">
-            {plan.aiSummary}
-          </p>
-        )}
-
-        <div className="mt-2.5 flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <button
             onClick={onReschedule}
             disabled={isRescheduling || pendingOrActive.length === 0}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white transition active:scale-95 disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text)] transition active:scale-95 disabled:opacity-45"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${isRescheduling ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-3 w-3 ${isRescheduling ? 'animate-spin' : ''}`} />
             {isRescheduling
-              ? '正在重排...'
+              ? '重排中'
               : overdueCount > 0
-                ? `${hasAIKey ? 'AI ' : ''}重排剩余 (${overdueCount}项待补)`
-                : `${hasAIKey ? 'AI ' : ''}重排剩余时间`}
+                ? `重排(${overdueCount})`
+                : `${hasAIKey ? 'AI ' : ''}重排`}
           </button>
           <button
             onClick={onAddNew}
-            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition active:scale-95"
+            className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition active:scale-95"
+            style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
           >
-            <Plus className="h-3.5 w-3.5" />
-            加事项
+            <Plus className="h-3 w-3" />
+            加一项
           </button>
           <button
             onClick={onRegenerate}
             disabled={isGenerating}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 transition active:scale-95 disabled:opacity-50"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] transition active:scale-95 disabled:opacity-45"
             title="重新生成今天日程"
             aria-label="重新生成今天日程"
           >
-            <RotateCcw className={`h-3.5 w-3.5 ${isGenerating ? 'animate-spin' : ''}`} />
+            <RotateCcw className={`h-3 w-3 ${isGenerating ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>
 
-      {/* Breathable Timeline List (Tap any card to expand details & actions) */}
+      {showSummary && (
+        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+          {plan.aiSummary}
+        </div>
+      )}
+
+      {/* Editorial Timeline Rows */}
       <div className="space-y-2">
         {plan.items.map((item) => {
           const meta = CATEGORY_META[item.category];
@@ -142,16 +136,16 @@ export function TimelineView({
             <div
               key={item.id}
               className={`rounded-2xl border transition-all ${
-                isNow
-                  ? 'border-blue-400 bg-blue-50/35 shadow-xs ring-1 ring-blue-100'
-                  : isOverdue
-                    ? 'border-amber-300 bg-amber-50/45'
-                    : isDone
-                      ? 'border-slate-200/50 bg-white/65 opacity-65'
-                      : isSkipped
-                        ? 'border-dashed border-slate-200 bg-slate-50/60 opacity-55'
-                        : 'border-slate-200/75 bg-white'
+                isDone || isSkipped ? 'opacity-60' : ''
               }`}
+              style={{
+                backgroundColor: isNow ? 'var(--accent-soft)' : 'var(--surface)',
+                borderColor: isNow
+                  ? 'var(--accent)'
+                  : isOverdue
+                    ? 'var(--warn-border)'
+                    : 'var(--border)',
+              }}
             >
               <div className="flex items-center gap-3 px-3.5 py-3">
                 {/* Check Circle */}
@@ -159,20 +153,23 @@ export function TimelineView({
                   type="button"
                   onClick={() => onToggleDone(item.id)}
                   aria-label={isDone ? '取消完成' : '标记完成'}
-                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 transition active:scale-90 ${
-                    isDone
-                      ? 'border-emerald-500 bg-emerald-500 text-white'
+                  className="flex h-5.5 w-5.5 shrink-0 items-center justify-center rounded-full border-2 transition active:scale-90"
+                  style={{
+                    borderColor: isDone
+                      ? 'var(--success)'
                       : isOverdue
-                        ? 'border-amber-500 bg-white text-transparent'
+                        ? 'var(--warn-accent)'
                         : isNow
-                          ? 'border-blue-500 bg-white text-transparent'
-                          : 'border-slate-300 bg-white text-transparent'
-                  }`}
+                          ? 'var(--accent)'
+                          : 'var(--border-strong)',
+                    backgroundColor: isDone ? 'var(--success)' : 'transparent',
+                    color: isDone ? '#FFFFFF' : 'transparent',
+                  }}
                 >
-                  <Check className="h-3.5 w-3.5 stroke-[3]" />
+                  <Check className="h-3 w-3 stroke-[3]" />
                 </button>
 
-                {/* Tappable Main Row */}
+                {/* Tappable Row */}
                 <button
                   type="button"
                   onClick={() => setExpandedId(expanded ? null : item.id)}
@@ -180,53 +177,61 @@ export function TimelineView({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-xs font-bold text-slate-700">
+                      <span className="font-mono text-xs font-semibold text-[var(--text-secondary)]">
                         {item.startTime}
                       </span>
-                      <span className="text-[11px] text-slate-400">
+                      <span className="text-[11px] text-[var(--text-muted)]">
                         {formatDuration(item.durationMinutes)}
                       </span>
-                      {item.isFixed && <Lock className="h-3 w-3 text-slate-400" />}
+                      {item.isFixed && <Lock className="h-3 w-3 text-[var(--text-muted)]" />}
                       {isNow && (
-                        <span className="rounded-md bg-blue-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                        <span
+                          className="rounded-md px-1.5 py-0.5 text-[10px] font-semibold"
+                          style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+                        >
                           此刻
                         </span>
                       )}
                       {isOverdue && (
-                        <span className="rounded-md bg-amber-500 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                        <span
+                          className="rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-white"
+                          style={{ backgroundColor: 'var(--warn-accent)' }}
+                        >
                           未打卡
                         </span>
                       )}
                       {isSkipped && (
-                        <span className="rounded-md bg-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                        <span className="rounded-md bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
                           已跳过
                         </span>
                       )}
                     </div>
+
                     <h3
-                      className={`mt-0.5 truncate text-sm font-bold ${
-                        isDone || isSkipped ? 'text-slate-400 line-through' : 'text-slate-900'
+                      className={`mt-0.5 truncate text-sm font-semibold ${
+                        isDone || isSkipped
+                          ? 'text-[var(--text-muted)] line-through'
+                          : 'text-[var(--text)]'
                       }`}
                     >
-                      <span className="mr-1">{meta.emoji}</span>
+                      <span className="mr-1.5">{meta.emoji}</span>
                       {item.title}
                     </h3>
                   </div>
 
                   {expanded ? (
-                    <ChevronUp className="h-4 w-4 shrink-0 text-slate-400" />
+                    <ChevronUp className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
                   ) : (
-                    <ChevronDown className="h-4 w-4 shrink-0 text-slate-300" />
+                    <ChevronDown className="h-4 w-4 shrink-0 text-[var(--text-muted)] opacity-60" />
                   )}
                 </button>
               </div>
 
-              {/* Expanded Details & Actions */}
               {expanded && (
-                <div className="border-t border-slate-100 px-3.5 pb-3 pt-2.5">
-                  <p className="text-xs leading-relaxed text-slate-500">
-                    <span className="font-mono font-semibold text-slate-600">
-                      {item.startTime} - {item.endTime}
+                <div className="border-t border-[var(--border)] px-3.5 pb-3 pt-2.5">
+                  <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                    <span className="font-mono font-medium">
+                      {item.startTime} – {item.endTime}
                     </span>
                     {' · '}
                     {item.reason}
@@ -240,7 +245,7 @@ export function TimelineView({
                             <button
                               type="button"
                               onClick={() => onStart(item.id)}
-                              className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-700"
+                              className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-medium text-[var(--text)]"
                             >
                               <Play className="h-3 w-3" />
                               开始
@@ -249,7 +254,7 @@ export function TimelineView({
                           <button
                             type="button"
                             onClick={() => onSnooze(item.id, 15)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-700"
+                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-medium text-[var(--text)]"
                           >
                             <FastForward className="h-3 w-3" />
                             +15分
@@ -257,7 +262,7 @@ export function TimelineView({
                           <button
                             type="button"
                             onClick={() => onSkip(item.id)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-500"
+                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]"
                           >
                             <SkipForward className="h-3 w-3" />
                             跳过
@@ -268,7 +273,7 @@ export function TimelineView({
                         <button
                           type="button"
                           onClick={() => onToggleDone(item.id)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-600"
+                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)]"
                         >
                           <Clock className="h-3 w-3" />
                           恢复
@@ -280,7 +285,7 @@ export function TimelineView({
                       <button
                         type="button"
                         onClick={() => onEdit(item)}
-                        className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                        className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
                         aria-label="编辑任务"
                       >
                         <Pencil className="h-3.5 w-3.5" />
@@ -288,7 +293,7 @@ export function TimelineView({
                       <button
                         type="button"
                         onClick={() => onDelete(item.id)}
-                        className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                        className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
                         aria-label="删除任务"
                       >
                         <Trash2 className="h-3.5 w-3.5" />

@@ -5,7 +5,6 @@ import {
   ChevronUp,
   Loader2,
   Moon,
-  Sparkles,
   Sun,
   TrendingUp,
   Watch,
@@ -117,7 +116,7 @@ export function SleepPanel({
       setSource('watch_screenshot');
       setParseMessage({
         type: 'ok',
-        text: `识别成功：${parsed.bedTime} → ${parsed.wakeTime}（${formatDuration(parsed.durationMinutes)}，评分 ${parsed.qualityScore}）。确认后点下方按钮即可更新今日安排。`,
+        text: `已识别：${parsed.bedTime} → ${parsed.wakeTime}（${formatDuration(parsed.durationMinutes)}，评分 ${parsed.qualityScore}）。点下方保存即可更新今日安排。`,
       });
     } catch (err) {
       setParseMessage({
@@ -153,15 +152,15 @@ export function SleepPanel({
   return (
     <div className="space-y-3.5">
       {/* Universal Watch Screenshot Card */}
-      <div className="rounded-3xl border border-blue-200/70 bg-gradient-to-br from-blue-50/80 via-white to-sky-50/70 p-4 shadow-2xs">
+      <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-blue-600 text-white">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-text)]">
             <Watch className="h-5 w-5" />
           </div>
           <div className="min-w-0 flex-1">
-            <h2 className="text-sm font-bold text-slate-900">手表 / 手环截图自动导入</h2>
-            <p className="text-[11px] text-slate-500">
-              通用支持 Apple Watch、华为、小米、荣耀、Garmin、三星等睡眠截图
+            <h2 className="text-sm font-bold text-[var(--text)]">手表 / 手环截图导入</h2>
+            <p className="text-[11px] text-[var(--text-muted)]">
+              支持 Apple Watch、华为、小米、荣耀、Garmin、三星等睡眠截图
             </p>
           </div>
         </div>
@@ -174,39 +173,47 @@ export function SleepPanel({
           className="hidden"
         />
 
-        <div className="mt-3 flex gap-2">
-          <button
-            type="button"
-            disabled={isParsing}
-            onClick={() => (hasVisionKey ? fileInputRef.current?.click() : onGoSettings())}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white transition active:scale-95 disabled:opacity-60"
-          >
-            {isParsing ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                正在识别睡眠截图...
-              </>
-            ) : hasVisionKey ? (
-              <>
-                <Camera className="h-4 w-4" />
-                上传睡眠截图
-              </>
-            ) : (
-              <>
-                <Camera className="h-4 w-4" />
-                配置 AI 识图 Key 后解锁截图导入
-              </>
-            )}
-          </button>
-        </div>
+        <button
+          type="button"
+          disabled={isParsing}
+          onClick={() => (hasVisionKey ? fileInputRef.current?.click() : onGoSettings())}
+          className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-semibold transition active:scale-[0.98] disabled:opacity-60"
+          style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+        >
+          {isParsing ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              正在识别截图...
+            </>
+          ) : hasVisionKey ? (
+            <>
+              <Camera className="h-4 w-4" />
+              上传睡眠截图
+            </>
+          ) : (
+            <>
+              <Camera className="h-4 w-4" />
+              去「我的」配置识图 Key 后解锁
+            </>
+          )}
+        </button>
 
         {parseMessage && (
           <div
-            className={`mt-2.5 break-all rounded-xl px-3 py-2 text-xs leading-relaxed ${
+            className="mt-2.5 break-all rounded-xl border px-3 py-2 text-xs leading-relaxed"
+            style={
               parseMessage.type === 'ok'
-                ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200'
-                : 'bg-rose-50 text-rose-700 ring-1 ring-rose-200'
-            }`}
+                ? {
+                    backgroundColor: 'var(--accent-soft)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--accent-text)',
+                  }
+                : {
+                    backgroundColor: 'var(--warn-bg)',
+                    borderColor: 'var(--warn-border)',
+                    color: 'var(--warn-text)',
+                  }
+            }
           >
             {parseMessage.text}
           </div>
@@ -214,12 +221,15 @@ export function SleepPanel({
       </div>
 
       {/* Minimalist Sleep Check-in */}
-      <div className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-2xs">
+      <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="text-sm font-bold text-slate-900">今日睡眠记录</h3>
-            <p className="text-[11px] text-slate-500">
-              共睡 <strong className="font-mono text-slate-800">{formatDuration(durationMinutes)}</strong>
+            <h3 className="text-sm font-bold text-[var(--text)]">今日睡眠记录</h3>
+            <p className="text-[11px] text-[var(--text-muted)]">
+              总时长{' '}
+              <strong className="font-mono text-[var(--text)]">
+                {formatDuration(durationMinutes)}
+              </strong>
             </p>
           </div>
           <button
@@ -228,7 +238,7 @@ export function SleepPanel({
               setWakeTime(getCurrentTimeStr());
               setSource('manual');
             }}
-            className="inline-flex items-center gap-1 rounded-xl bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-200 active:scale-95"
+            className="inline-flex items-center gap-1 rounded-xl bg-[var(--accent-soft)] px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-text)] active:scale-95"
           >
             <Sun className="h-3.5 w-3.5" />
             我刚醒
@@ -236,83 +246,84 @@ export function SleepPanel({
         </div>
 
         <div className="mt-3 grid grid-cols-2 gap-2.5">
-          <div className="rounded-2xl bg-slate-50 p-3">
-            <label className="flex items-center gap-1 text-[11px] font-medium text-slate-500">
-              <Moon className="h-3.5 w-3.5 text-indigo-500" />
+          <div className="rounded-2xl bg-[var(--surface-2)] p-3">
+            <label className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
+              <Moon className="h-3.5 w-3.5" />
               昨晚入睡
             </label>
             <input
               type="time"
               value={bedTime}
               onChange={(e) => setBedTime(e.target.value)}
-              className="mt-1 w-full bg-transparent font-mono text-lg font-bold text-slate-900 outline-none"
+              className="mt-1 w-full bg-transparent font-mono text-lg font-bold text-[var(--text)] outline-none"
             />
           </div>
-          <div className="rounded-2xl bg-slate-50 p-3">
-            <label className="flex items-center gap-1 text-[11px] font-medium text-slate-500">
-              <Sun className="h-3.5 w-3.5 text-amber-500" />
+          <div className="rounded-2xl bg-[var(--surface-2)] p-3">
+            <label className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
+              <Sun className="h-3.5 w-3.5" />
               今早起床
             </label>
             <input
               type="time"
               value={wakeTime}
               onChange={(e) => setWakeTime(e.target.value)}
-              className="mt-1 w-full bg-transparent font-mono text-lg font-bold text-slate-900 outline-none"
+              className="mt-1 w-full bg-transparent font-mono text-lg font-bold text-[var(--text)] outline-none"
             />
           </div>
         </div>
 
-        <div className="mt-3">
-          <div className="grid grid-cols-5 gap-1.5">
-            {(
-              [
-                { v: 1, label: '很困' },
-                { v: 2, label: '偏累' },
-                { v: 3, label: '一般' },
-                { v: 4, label: '清醒' },
-                { v: 5, label: '满血' },
-              ] as const
-            ).map((opt) => (
+        <div className="mt-3 grid grid-cols-5 gap-1.5">
+          {(
+            [
+              { v: 1, label: '很困' },
+              { v: 2, label: '偏累' },
+              { v: 3, label: '一般' },
+              { v: 4, label: '清醒' },
+              { v: 5, label: '满血' },
+            ] as const
+          ).map((opt) => {
+            const active = feeling === opt.v;
+            return (
               <button
                 key={opt.v}
                 type="button"
                 onClick={() => setFeeling(opt.v)}
-                className={`rounded-xl py-2 text-xs font-semibold transition ${
-                  feeling === opt.v
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
+                className="rounded-xl py-2 text-xs font-semibold transition"
+                style={
+                  active
+                    ? { backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }
+                    : { backgroundColor: 'var(--surface-2)', color: 'var(--text-secondary)' }
+                }
               >
                 {opt.label}
               </button>
-            ))}
-          </div>
+            );
+          })}
         </div>
 
-        {/* Optional advanced fields collapsed by default */}
         <button
           type="button"
           onClick={() => setShowMore((v) => !v)}
-          className="mt-3 flex w-full items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-[11px] font-medium text-slate-500"
+          className="mt-3 flex w-full items-center justify-between rounded-xl bg-[var(--surface-2)] px-3 py-2 text-[11px] font-medium text-[var(--text-muted)]"
         >
           <span>补充今日备注或手环评分（可选）</span>
           {showMore ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
         </button>
 
         {showMore && (
-          <div className="mt-2.5 space-y-2.5 rounded-2xl bg-slate-50 p-3">
+          <div className="mt-2.5 space-y-2.5 rounded-2xl bg-[var(--surface-2)] p-3">
             <input
               type="text"
               value={extraNote}
               onChange={(e) => setExtraNote(e.target.value)}
               placeholder="今日特别安排，如：下午3点开会 / 今天有点累排松一点"
-              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-blue-500"
+              className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs text-[var(--text)] outline-none"
             />
             <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="flex justify-between text-[11px] text-slate-600">
+                <label className="flex justify-between text-[11px] text-[var(--text-secondary)]">
                   <span>睡眠评分</span>
-                  <span className="font-mono font-bold text-blue-600">{qualityScore}</span>
+                  <span className="font-mono font-bold text-[var(--accent-text)]">{qualityScore}</span>
                 </label>
                 <input
                   type="range"
@@ -320,11 +331,11 @@ export function SleepPanel({
                   max={100}
                   value={qualityScore}
                   onChange={(e) => setQualityScore(Number(e.target.value))}
-                  className="mt-1.5 w-full accent-blue-600"
+                  className="mt-1.5 w-full accent-[var(--accent)]"
                 />
               </div>
               <div>
-                <label className="text-[11px] text-slate-600">深睡（分钟）</label>
+                <label className="text-[11px] text-[var(--text-secondary)]">深睡（分钟）</label>
                 <input
                   type="number"
                   min={0}
@@ -332,7 +343,7 @@ export function SleepPanel({
                   value={deepSleepMinutes}
                   onChange={(e) => setDeepSleepMinutes(e.target.value)}
                   placeholder="可选"
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs outline-none"
+                  className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 font-mono text-xs text-[var(--text)] outline-none"
                 />
               </div>
             </div>
@@ -343,31 +354,32 @@ export function SleepPanel({
           type="button"
           disabled={isGenerating}
           onClick={handleSubmit}
-          className="mt-3.5 inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 px-4 py-3 text-xs font-bold text-white shadow-sm transition active:scale-[0.98] disabled:opacity-60"
+          className="mt-3.5 inline-flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3 text-xs font-bold transition active:scale-[0.98] disabled:opacity-60"
+          style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
         >
           {isGenerating ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" />
-              正在更新今日计划...
+              正在更新今日安排...
             </>
           ) : (
-            <>
-              <Sparkles className="h-4 w-4 text-amber-300" />
-              保存并更新今日安排
-            </>
+            '保存并更新今日安排'
           )}
         </button>
       </div>
 
-      {/* Clean 7-day Sleep Chart */}
-      <div className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-2xs">
+      {/* 7-day Sleep Chart */}
+      <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">
-            <TrendingUp className="h-4 w-4 text-blue-600" />
-            <h3 className="text-sm font-bold text-slate-900">近 7 天睡眠</h3>
+            <TrendingUp className="h-4 w-4 text-[var(--accent-text)]" />
+            <h3 className="text-sm font-bold text-[var(--text)]">近 7 天睡眠</h3>
           </div>
-          <span className="text-xs font-medium text-slate-500">
-            均值 <strong className="font-mono text-slate-800">{formatDuration(insights.avgDurationMinutes)}</strong>
+          <span className="text-xs text-[var(--text-muted)]">
+            均值{' '}
+            <strong className="font-mono text-[var(--text)]">
+              {formatDuration(insights.avgDurationMinutes)}
+            </strong>
           </span>
         </div>
 
@@ -378,20 +390,21 @@ export function SleepPanel({
               const metTarget = rec.durationMinutes >= targetMin;
               return (
                 <div key={rec.id} className="flex flex-1 flex-col items-center gap-1">
-                  <span className="font-mono text-[10px] font-semibold text-slate-500">
+                  <span className="font-mono text-[10px] font-medium text-[var(--text-muted)]">
                     {(rec.durationMinutes / 60).toFixed(1)}h
                   </span>
                   <div className="flex h-16 w-full items-end justify-center">
                     <div
-                      className={`w-full max-w-[24px] rounded-t-xl ${
-                        metTarget
-                          ? 'bg-gradient-to-t from-blue-600 to-sky-400'
-                          : 'bg-gradient-to-t from-amber-500 to-amber-300'
-                      }`}
-                      style={{ height: `${pct}%` }}
+                      className="w-full max-w-[22px] rounded-t-xl"
+                      style={{
+                        height: `${pct}%`,
+                        background: metTarget
+                          ? 'linear-gradient(to top, var(--bar-ok-from), var(--bar-ok-to))'
+                          : 'linear-gradient(to top, var(--bar-low-from), var(--bar-low-to))',
+                      }}
                     />
                   </div>
-                  <span className="text-[10px] text-slate-400">{rec.date.slice(5)}</span>
+                  <span className="text-[10px] text-[var(--text-muted)]">{rec.date.slice(5)}</span>
                 </div>
               );
             })}
