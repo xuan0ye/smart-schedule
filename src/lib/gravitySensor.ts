@@ -18,7 +18,7 @@ interface GravitySensorPlugin {
 
 const NativeGravity = registerPlugin<GravitySensorPlugin>('GravitySensor');
 
-const MAX_TILT_RAD = (42 * Math.PI) / 180;
+const MAX_TILT_RAD = (46 * Math.PI) / 180;
 
 function clampTilt(rad: number): number {
   return Math.max(-MAX_TILT_RAD, Math.min(MAX_TILT_RAD, rad));
@@ -76,22 +76,57 @@ export function subscribeGravityTilt(
     // In portrait mode on Android, holding upright has gy ~ +9.8, tilting right makes gx < 0.
     // Liquid surface aligns horizontally with earth gravity, so tilting phone right rotates water counter-clockwise (+angle in SVG when inverted).
     const magnitude = Math.hypot(gx, gy);
-    if (magnitude < 1.2) return; // Phone is nearly flat on a table — gently hold upright level
-    const rawAngle = Math.atan2(gx, Math.max(2.2, Math.abs(gy)));
+    if (magnitude < 0.85) return; // Phone is nearly flat on a table — gently hold upright level
+    const rawAngle = Math.atan2(gx, Math.max(1.8, Math.abs(gy)));
     const deltaGx = hasPrev ? gx - prevGx : 0;
     prevGx = gx;
     hasPrev = true;
     // Clamp sudden spikes
-    const impulse = Math.max(-0.55, Math.min(0.55, deltaGx * 0.045));
+    const impulse = Math.max(-0.65, Math.min(0.65, deltaGx * 0.055));
     markActive();
     onReading({ tiltRad: clampTilt(rawAngle), impulse });
   };
 
+  let receivedNative = false;
+  let receivedMotion = false;
+
+  const handleMotion = (event: DeviceMotionEvent) => {
+    if (receivedNative) return;
+    const acc = event.accelerationIncludingGravity;
+    if (!acc || acc.x == null || acc.y == null) return;
+    receivedMotion = true;
+    // iOS Safari accelerationIncludingGravity has opposite sign to Android Chrome
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+    const gx = isIOS ? -acc.x : acc.x;
+    const gy = isIOS ? -acc.y : acc.y;
+    emitFromGravityVector(gx, gy);
+  };
+
+  const handleOrientation = (event: DeviceOrientationEvent) => {
+    if (receivedNative || receivedMotion) return;
+    if (event.gamma == null) return;
+    const rad = clampTilt((-event.gamma * Math.PI) / 180);
+    const delta = hasPrev ? rad - prevGx : 0;
+    prevGx = rad;
+    hasPrev = true;
+    markActive();
+    onReading({ tiltRad: rad, impulse: Math.max(-0.5, Math.min(0.5, delta * 0.65)) });
+  };
+
+  // Always attach browser motion/orientation fallback so gravity stays active across APK, PWA, and WebView
+  if (typeof window !== 'undefined') {
+    window.addEventListener('devicemotion', handleMotion, true);
+    window.addEventListener('deviceorientation', handleOrientation, true);
+  }
+
+  let listenerHandle: PluginListenerHandle | undefined;
+  let startedNative = false;
   if (Capacitor.getPlatform() === 'android' && Capacitor.isPluginAvailable('GravitySensor')) {
-    let listenerHandle: PluginListenerHandle | undefined;
+    startedNative = true;
     void (async () => {
       try {
         listenerHandle = await NativeGravity.addListener('gravity', ({ gx, gy }) => {
+          receivedNative = true;
           emitFromGravityVector(gx, gy);
         });
         if (disposed) {
@@ -100,46 +135,9 @@ export function subscribeGravityTilt(
         }
         await NativeGravity.start();
       } catch {
-        // Fall back silently if sensor unavailable
+        // Browser listeners remain active as fallback
       }
     })();
-
-    return () => {
-      disposed = true;
-      if (listenerHandle) void listenerHandle.remove();
-      void NativeGravity.stop().catch(() => {});
-    };
-  }
-
-  let receivedMotion = false;
-
-  const handleMotion = (event: DeviceMotionEvent) => {
-    const acc = event.accelerationIncludingGravity;
-    if (!acc || acc.x == null || acc.y == null) return;
-    receivedMotion = true;
-    // Note: iOS Safari accelerationIncludingGravity has opposite sign to Android in some versions,
-    // use screen-relative sign (on desktop/mobile browsers, x>0 when tilted right on iOS, x<0 on Android Chrome).
-    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
-    const gx = isIOS ? -acc.x : acc.x;
-    const gy = isIOS ? -acc.y : acc.y;
-    emitFromGravityVector(gx, gy);
-  };
-
-  const handleOrientation = (event: DeviceOrientationEvent) => {
-    if (receivedMotion) return;
-    if (event.gamma == null) return;
-    // gamma: left-to-right tilt in degrees [-90, 90]
-    const rad = clampTilt((-event.gamma * Math.PI) / 180);
-    const delta = hasPrev ? rad - prevGx : 0;
-    prevGx = rad;
-    hasPrev = true;
-    markActive();
-    onReading({ tiltRad: rad, impulse: Math.max(-0.45, Math.min(0.45, delta * 0.6)) });
-  };
-
-  if (typeof window !== 'undefined') {
-    window.addEventListener('devicemotion', handleMotion, true);
-    window.addEventListener('deviceorientation', handleOrientation, true);
   }
 
   return () => {
@@ -148,5 +146,7 @@ export function subscribeGravityTilt(
       window.removeEventListener('devicemotion', handleMotion, true);
       window.removeEventListener('deviceorientation', handleOrientation, true);
     }
+    if (listenerHandle) void listenerHandle.remove();
+    if (startedNative) void NativeGravity.stop().catch(() => {});
   };
 }

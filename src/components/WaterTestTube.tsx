@@ -170,8 +170,8 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
       const hasWater = clampedFill > 0.008;
       // Suppress extreme tilt when empty or 100% topped out
       const tiltScale = hasWater ? Math.sin(Math.min(1, clampedFill) * Math.PI * 0.85 + 0.15) : 0;
-      const slope = Math.tan(tiltRad) * 0.72 * tiltScale;
-      const amp = hasWater ? Math.min(5.8, 1.0 + energy * 3.1) : 0;
+      const slope = Math.tan(tiltRad) * 0.86 * tiltScale;
+      const amp = hasWater ? Math.min(6.4, 1.15 + energy * 3.3) : 0;
 
       if (frontWaveRef.current) {
         frontWaveRef.current.setAttribute(

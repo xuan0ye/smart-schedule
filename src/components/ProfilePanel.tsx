@@ -445,7 +445,7 @@ export function ProfilePanel({
         onToggle={() => toggleSection('habits')}
       >
         <label className="flex items-center justify-between gap-2 rounded-2xl bg-[var(--surface-2)] px-3 py-2.5 text-xs">
-          显示今日养生卡
+          显示养生与抗氧化打卡项
           <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={wellnessPrefs.enabled}
             onChange={(e) => onChangeWellnessPrefs({ ...wellnessPrefs, enabled: e.target.checked })} />
         </label>

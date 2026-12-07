@@ -74,8 +74,8 @@ public class GravitySensorPlugin extends Plugin implements SensorEventListener {
     public void onSensorChanged(SensorEvent event) {
         if (event == null || event.values == null || event.values.length < 3) return;
         long now = SystemClock.elapsedRealtime();
-        // ~33 Hz is plenty for smooth 60fps spring-interpolated liquid slosh while saving battery
-        if (now - lastEmitMs < 30L) return;
+        // ~50 Hz for silky-smooth real-time gravity liquid slosh while saving battery on pause
+        if (lastEmitMs != 0L && now - lastEmitMs < 20L) return;
         lastEmitMs = now;
 
         JSObject data = new JSObject();

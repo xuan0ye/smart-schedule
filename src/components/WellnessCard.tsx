@@ -4,11 +4,12 @@ import { WaterTestTube } from './WaterTestTube';
 
 interface WellnessCardProps {
   log: DailyWellnessLog;
+  showChecks?: boolean;
   onWaterChange: (deltaMl: number) => void;
   onToggleCheck: (id: string) => void;
 }
 
-export function WellnessCard({ log, onWaterChange, onToggleCheck }: WellnessCardProps) {
+export function WellnessCard({ log, showChecks = true, onWaterChange, onToggleCheck }: WellnessCardProps) {
   const goalReached = log.waterGoalMl > 0 && log.waterMl >= log.waterGoalMl;
   const remainingMl = Math.max(0, log.waterGoalMl - log.waterMl);
 
@@ -67,22 +68,24 @@ export function WellnessCard({ log, onWaterChange, onToggleCheck }: WellnessCard
             )}
           </div>
 
-          <div className="flex flex-wrap gap-1 pt-0.5">
-            {log.checks.map((check) => (
-              <button
-                key={check.id}
-                type="button"
-                aria-pressed={check.done}
-                onClick={() => onToggleCheck(check.id)}
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] ${
-                  check.done ? 'liquid-chip-active' : 'liquid-chip'
-                }`}
-              >
-                {check.done && <Check className="h-3 w-3" />}
-                {check.label}
-              </button>
-            ))}
-          </div>
+          {showChecks && (
+            <div className="flex flex-wrap gap-1 pt-0.5">
+              {log.checks.map((check) => (
+                <button
+                  key={check.id}
+                  type="button"
+                  aria-pressed={check.done}
+                  onClick={() => onToggleCheck(check.id)}
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] ${
+                    check.done ? 'liquid-chip-active' : 'liquid-chip'
+                  }`}
+                >
+                  {check.done && <Check className="h-3 w-3" />}
+                  {check.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </section>

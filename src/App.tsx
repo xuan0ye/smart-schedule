@@ -1022,16 +1022,15 @@ export function App() {
                     onReschedule={() => void handleRescheduleRemaining()}
                     onGoSleepTab={() => setActiveTab('sleep')}
                   />
-                  {wellnessPrefs.enabled && (
-                    <WellnessCard
-                      log={getOrCreateDailyWellness(wellnessLogs, wellnessPrefs, today)}
-                      onWaterChange={changeWater}
-                      onToggleCheck={(id) => updateWellness((log) => ({
-                        ...log,
-                        checks: log.checks.map((check) => check.id === id ? { ...check, done: !check.done } : check),
-                      }))}
-                    />
-                  )}
+                  <WellnessCard
+                    log={getOrCreateDailyWellness(wellnessLogs, wellnessPrefs, today)}
+                    showChecks={wellnessPrefs.enabled}
+                    onWaterChange={changeWater}
+                    onToggleCheck={(id) => updateWellness((log) => ({
+                      ...log,
+                      checks: log.checks.map((check) => check.id === id ? { ...check, done: !check.done } : check),
+                    }))}
+                  />
                   <TimelineView
                     plan={todayPlan}
                     nowPlanMinutes={nowPlanMinutes}
