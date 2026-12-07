@@ -31,10 +31,12 @@ jobs:
       - name: Decode persistent Android signing keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "${{ github.workspace }}/rhythmai.p12"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "${{ github.workspace }}/rhythmai.p12"
             echo "KEYSTORE_PATH=${{ github.workspace }}/rhythmai.p12" >> "$GITHUB_ENV"
+            keytool -list -keystore "${{ github.workspace }}/rhythmai.p12" -storetype PKCS12 -storepass "$KEYSTORE_PASSWORD"
           fi
 
       - name: Add Capacitor Android platform & inject native widget, backup, and signing
