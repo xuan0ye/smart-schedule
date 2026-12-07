@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "朝夕智排 RhythmAI — 结合华为手环睡眠记录与 AI 昼夜节律动态日程规划助手",
+  "description": "有谱 — 贴合昼夜节律的 AI 日程与睡眠伴侣",
   "scripts": {
     "dev": "vite --host",
     "build": "tsc && vite build",

@@ -908,9 +908,17 @@ export function App() {
               }}
             >
               <div className="flex items-center justify-between">
-                <div>
-                  <h1 className="text-base font-bold tracking-tight text-[var(--text)]">朝夕智排</h1>
-                  <p className="text-[11px] font-medium text-[var(--text-muted)]">{formatChineseDate(today)}</p>
+                <div className="flex items-center gap-2.5">
+                  <img
+                    src="/icon-192.png"
+                    alt=""
+                    aria-hidden="true"
+                    className="h-8 w-8 shrink-0 rounded-[10px] border border-white/40 object-cover shadow-sm"
+                  />
+                  <div>
+                    <h1 className="text-base font-bold leading-tight tracking-tight text-[var(--text)]">有谱</h1>
+                    <p className="text-[11px] font-medium text-[var(--text-muted)]">{formatChineseDate(today)}</p>
+                  </div>
                 </div>
                 <div className="flex items-center gap-2">
                   {activeTab === 'today' && (

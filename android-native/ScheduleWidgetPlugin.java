@@ -42,7 +42,7 @@ public class ScheduleWidgetPlugin extends Plugin {
         editor.putInt("dayCutoffMin", call.getInt("dayCutoffMin", 300));
         editor.putBoolean("hasLateBedtime", call.getBoolean("hasLateBedtime", false));
         editor.putString("itemsJson", call.getString("itemsJson", "[]"));
-        editor.putString("currentTitle", call.getString("currentTitle", "打开朝夕智排查看今日安排"));
+        editor.putString("currentTitle", call.getString("currentTitle", "打开有谱查看今日安排"));
         editor.putString("currentTimeRange", call.getString("currentTimeRange", "--:--"));
         editor.putString("nextTitle", call.getString("nextTitle", "暂无下一项安排"));
         editor.putString("nextTime", call.getString("nextTime", "--:--"));
@@ -133,7 +133,7 @@ public class ScheduleWidgetPlugin extends Plugin {
 
     @PluginMethod
     public void saveBackupToDownloads(PluginCall call) {
-        String filename = call.getString("filename", "RhythmAI-backup.json");
+        String filename = call.getString("filename", "YouPu-backup.json");
         String content = call.getString("content", "");
         Context context = getContext();
 
@@ -179,7 +179,7 @@ public class ScheduleWidgetPlugin extends Plugin {
 
     @PluginMethod
     public void shareBackupText(PluginCall call) {
-        String title = call.getString("title", "朝夕智排数据备份");
+        String title = call.getString("title", "有谱数据备份");
         String content = call.getString("content", "");
         Context context = getContext();
 

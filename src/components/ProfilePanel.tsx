@@ -253,9 +253,9 @@ export function ProfilePanel({
     const res = await requestPinDesktopWidget();
     onWidgetPinned();
     if (res.requested) {
-      setWidgetMsg('已呼出系统添加确认框，请点「添加」放到桌面！若未弹窗，可在桌面双指捏合 → 添加小部件 → 底部「安卓小部件」找到「朝夕智排」。');
+      setWidgetMsg('已呼出系统添加确认框，请点「添加」放到桌面！若未弹窗，可在桌面双指捏合 → 添加小部件 → 底部「安卓小部件」找到「有谱」。');
     } else {
-      setWidgetMsg('当前桌面限制应用内直推小部件：请返回手机桌面双指捏合 → 添加小部件 → 滑到底部点「安卓小部件」→ 选择「朝夕智排」。');
+      setWidgetMsg('当前桌面限制应用内直推小部件：请返回手机桌面双指捏合 → 添加小部件 → 滑到底部点「安卓小部件」→ 选择「有谱」。');
     }
   };
 
@@ -273,7 +273,7 @@ export function ProfilePanel({
 
   const handleShareBackup = async () => {
     const data = exportAllData(true);
-    const ok = await shareNativeBackupText('朝夕智排完整数据备份', data);
+    const ok = await shareNativeBackupText('有谱完整数据备份', data);
     if (ok) {
       setBackupMsg('已呼出系统分享，可发到微信/QQ/备忘录永久留存。');
     } else {
@@ -283,7 +283,7 @@ export function ProfilePanel({
 
   const handleExport = async () => {
     const data = exportAllData(true);
-    const filename = `RhythmAI-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const filename = `YouPu-backup-${new Date().toISOString().slice(0, 10)}.json`;
     if (isNativeAndroid()) {
       const res = await saveNativeBackupFile(filename, data);
       if (res.ok) {
@@ -891,7 +891,7 @@ export function ProfilePanel({
             {deviceTab === 'android' && (
               <ul className="space-y-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
                 <li>• 支持所有品牌 Android 手机（小米、华为、荣耀、OPPO、vivo、三星、Pixel 等）。</li>
-                <li>• 安装 APK 后，长按桌面 → 添加小部件 → 选「朝夕智排」即可放桌面。</li>
+                <li>• 安装 APK 后，长按桌面 → 添加小部件 → 选「有谱」即可放桌面。</li>
                 <li>• 如需准时后台提醒，请在系统设置中开启自启动、允许锁屏通知并设为省电无限制。</li>
               </ul>
             )}

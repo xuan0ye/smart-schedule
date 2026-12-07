@@ -1,17 +1,23 @@
 {
-  "name": "朝夕智排 · AI 节律日程助手",
-  "short_name": "朝夕智排",
-  "description": "支持任意手表/手环睡眠记录与 AI 昼夜节律动态规划的个人日程助手",
+  "name": "有谱 · AI 节律日程伴侣",
+  "short_name": "有谱",
+  "description": "支持任意手表/手环睡眠记录、重力感应饮水试管与 AI 昼夜节律动态规划的个人日程伴侣",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#F6F5F1",
+  "background_color": "#EEF7FD",
   "theme_color": "#2563EB",
   "orientation": "portrait",
   "icons": [
     {
-      "src": "/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
       "purpose": "any maskable"
     }
   ]

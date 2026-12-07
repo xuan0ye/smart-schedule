@@ -19,7 +19,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="朝夕智排 · 此刻"
+            android:text="有谱 · 此刻"
             android:textColor="#69645A"
             android:textSize="11sp"
             android:textStyle="bold" />
@@ -77,7 +77,7 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="2"
-                android:text="打开朝夕智排查看今日安排"
+                android:text="打开有谱查看今日安排"
                 android:textColor="#1C1A17"
                 android:textSize="15sp"
                 android:textStyle="bold" />

@@ -45,7 +45,7 @@ for (const [sub, file] of [
   fs.copyFileSync(path.join(nativeSrc, 'res', sub, file), path.join(targetDir, file));
 }
 
-// Install crisp Liquid Glass adaptive App icon (full gradient vectors in drawable-v24 + API 22 safe fallback in drawable)
+// Install 1A-v2 Porcelain-Blue Liquid Glass adaptive & legacy App icons across all densities
 const drawableV24Dir = path.join(resDir, 'drawable-v24');
 const drawableDir = path.join(resDir, 'drawable');
 fs.mkdirSync(drawableV24Dir, { recursive: true });
@@ -54,10 +54,13 @@ fs.copyFileSync(
   path.join(nativeSrc, 'res', 'drawable', 'ic_launcher_background.xml'),
   path.join(drawableV24Dir, 'ic_launcher_background.xml')
 );
-fs.copyFileSync(
-  path.join(nativeSrc, 'res', 'drawable', 'ic_launcher_foreground.xml'),
-  path.join(drawableV24Dir, 'ic_launcher_foreground.xml')
-);
+// Remove legacy vector foregrounds so Android adaptive icon loads crisp @mipmap/ic_launcher_foreground PNGs
+for (const stale of [
+  path.join(drawableV24Dir, 'ic_launcher_foreground.xml'),
+  path.join(drawableDir, 'ic_launcher_foreground.xml'),
+]) {
+  if (fs.existsSync(stale)) fs.unlinkSync(stale);
+}
 fs.writeFileSync(
   path.join(drawableDir, 'ic_launcher_background.xml'),
   `<?xml version="1.0" encoding="utf-8"?>
@@ -66,26 +69,31 @@ fs.writeFileSync(
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path android:fillColor="#143242" android:pathData="M0,0h108v108h-108z" />
+    <path android:fillColor="#E6F2FC" android:pathData="M0,0h108v108h-108z" />
 </vector>
 `,
   'utf8'
 );
-fs.writeFileSync(
-  path.join(drawableDir, 'ic_launcher_foreground.xml'),
-  `<?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path android:fillColor="#F9C15A" android:pathData="M61.5,35 A10.5,10.5 0 1,0 61.5,56 A10.5,10.5 0 1,0 61.5,35 Z" />
-    <path android:fillColor="#FFFFFF" android:pathData="M51.8,31 A18.2,18.2 0 1,0 70.5,60.8 A14.8,14.8 0 1,1 51.8,31 Z" />
-    <path android:pathData="M30,74.5 C40,68 48.5,80.5 58.5,73.5 C66.5,68 72.5,71.5 78.5,68" android:strokeColor="#FFFFFF" android:strokeLineCap="round" android:strokeWidth="2.8" />
-</vector>
-`,
-  'utf8'
-);
+
+for (const density of ['mipmap-mdpi', 'mipmap-hdpi', 'mipmap-xhdpi', 'mipmap-xxhdpi', 'mipmap-xxxhdpi']) {
+  const targetMipmapDir = path.join(resDir, density);
+  fs.mkdirSync(targetMipmapDir, { recursive: true });
+  for (const iconFile of ['ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png']) {
+    const srcIcon = path.join(nativeSrc, 'res', density, iconFile);
+    if (fs.existsSync(srcIcon)) {
+      fs.copyFileSync(srcIcon, path.join(targetMipmapDir, iconFile));
+    }
+  }
+}
+
+// Keep Android launcher & activity title synced to "有谱"
+const stringsPath = path.join(resDir, 'values', 'strings.xml');
+if (fs.existsSync(stringsPath)) {
+  let stringsXml = fs.readFileSync(stringsPath, 'utf8');
+  stringsXml = stringsXml.replace(/<string name="app_name">[^<]*<\/string>/, '<string name="app_name">有谱</string>');
+  stringsXml = stringsXml.replace(/<string name="title_activity_main">[^<]*<\/string>/, '<string name="title_activity_main">有谱</string>');
+  fs.writeFileSync(stringsPath, stringsXml, 'utf8');
+}
 
 // Register app plugins in MainActivity.java
 const mainActivityPath = path.join(pkgDir, 'MainActivity.java');
@@ -141,7 +149,7 @@ if (!manifest.includes('android.speech.RecognitionService')) {
 const widgetReceiver = `        <receiver
             android:name=".TodayScheduleWidget"
             android:exported="true"
-            android:label="朝夕智排 · 桌面提醒">
+            android:label="有谱 · 桌面提醒">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.rhythmai.smartschedule.ACTION_WIDGET_REFRESH" />

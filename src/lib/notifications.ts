@@ -133,7 +133,7 @@ export async function scheduleNativeReminders(
       notifications.push({
         id: hashToIntId(`${plan.date}_followup_${item.id}`),
         title: `🔔 还没打卡：${item.title}`,
-        body: '刚才这项任务完成了吗？打开「朝夕智排」可一键打卡或让 AI 顺延重排剩余时间。',
+        body: '刚才这项任务完成了吗？打开「有谱」可一键打卡或让 AI 顺延重排剩余时间。',
         schedule: { at: followAt, allowWhileIdle: true },
         channelId: 'rhythm_schedule_alerts',
       });
@@ -234,7 +234,7 @@ export async function sendTestNotification(prefs: NotificationPrefs): Promise<bo
         notifications: [
           {
             id: Math.floor(Math.random() * 100000) + 10,
-            title: '☀️ 朝夕智排 · 提醒通道测试正常',
+            title: '☀️ 有谱 · 提醒通道测试正常',
             body: '到点提醒和超时未打卡二次催促已就绪，不会再忘事啦！',
             schedule: { at: new Date(Date.now() + 1500), allowWhileIdle: true },
             channelId: 'rhythm_schedule_alerts',
@@ -247,7 +247,7 @@ export async function sendTestNotification(prefs: NotificationPrefs): Promise<bo
     }
   }
   if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-    new Notification('☀️ 朝夕智排 · 提醒测试正常', {
+    new Notification('☀️ 有谱 · 提醒测试正常', {
       body: '到点提醒和漏做二次催促已就绪！',
       icon: '/icon.svg',
     });

@@ -28,9 +28,9 @@ public class TodayScheduleWidget extends AppWidgetProvider {
     private static final int ALARM_REQ_CODE = 9052;
 
     static class LiveSnapshot {
-        String headerLabel = "朝夕智排 · 此刻";
+        String headerLabel = "有谱 · 此刻";
         String currentTaskId = "";
-        String currentTitle = "打开朝夕智排查看今日安排";
+        String currentTitle = "打开有谱查看今日安排";
         String currentTimeRange = "点击录入睡眠并生成计划";
         String nextLine = "点击打开应用";
         int overdueCount = 0;
@@ -169,7 +169,7 @@ public class TodayScheduleWidget extends AppWidgetProvider {
         int now = nowPlanMinutes(prefs, Calendar.getInstance(), arr);
 
         if (now < 0) {
-            snap.headerLabel = "朝夕智排 · 新的一天";
+            snap.headerLabel = "有谱 · 新的一天";
             snap.currentTitle = "早安！打开记录昨晚睡眠";
             snap.currentTimeRange = "生成今天的节律安排";
             snap.nextLine = "支持任意手表截图导入或一键打卡";

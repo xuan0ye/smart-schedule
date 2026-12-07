@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.rhythmai.smartschedule',
-  appName: '朝夕智排',
+  appName: '有谱',
   webDir: 'dist',
   server: {
     androidScheme: 'https',

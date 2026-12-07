@@ -83,7 +83,7 @@ export function buildWidgetSnapshot(
       hasLateBedtime,
       itemsJson: '[]',
       currentTitle: '今日尚未生成节律计划',
-      currentTimeRange: '打开朝夕智排 · 记录睡眠',
+      currentTimeRange: '打开有谱 · 记录睡眠',
       currentCategory: 'routine',
       nextTitle: '上传手表睡眠截图或一键打卡',
       nextTime: '--:--',
