@@ -2,9 +2,14 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
 import { App } from './App';
-import { applyThemeToDocument, loadThemePreference } from './lib/themes';
+import { applyThemeToDocument, loadThemePreference, THEMES } from './lib/themes';
+import { applyWallpaperToDocument, loadWallpaperConfig } from './lib/wallpaper';
 
-applyThemeToDocument(loadThemePreference());
+const bootTheme = applyThemeToDocument(loadThemePreference());
+applyWallpaperToDocument(
+  loadWallpaperConfig(),
+  Boolean(THEMES.find((t) => t.id === bootTheme)?.isDark)
+);
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {

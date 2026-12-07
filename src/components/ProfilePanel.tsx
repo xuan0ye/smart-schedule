@@ -11,6 +11,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  ImagePlus,
   LayoutGrid,
   ListChecks,
   Loader2,
@@ -35,6 +36,7 @@ import {
 } from '../lib/notifications';
 import { AI_PROVIDER_PRESETS, exportAllData, importAllData } from '../lib/storage';
 import { THEMES, type ThemePreference } from '../lib/themes';
+import type { WallpaperConfig } from '../lib/wallpaper';
 import { computeCaffeineCutoff } from '../lib/time';
 import type { AIConfig, AIProviderPreset, HabitTemplate, NotificationPrefs } from '../types/schedule';
 import { HabitsPanel } from './HabitsPanel';
@@ -44,8 +46,10 @@ interface ProfilePanelProps {
   aiConfig: AIConfig;
   notifPrefs: NotificationPrefs;
   themePref: ThemePreference;
+  wallpaper: WallpaperConfig;
   widgetCount: number;
   onChangeTheme: (pref: ThemePreference) => void;
+  onOpenWallpaperSheet: () => void;
   onChangeHabits: (habits: HabitTemplate[]) => void;
   onChangeAIConfig: (config: AIConfig) => void;
   onChangeNotifPrefs: (prefs: NotificationPrefs) => void;
@@ -61,8 +65,10 @@ export function ProfilePanel({
   aiConfig,
   notifPrefs,
   themePref,
+  wallpaper,
   widgetCount,
   onChangeTheme,
+  onOpenWallpaperSheet,
   onChangeHabits,
   onChangeAIConfig,
   onChangeNotifPrefs,
@@ -249,37 +255,27 @@ export function ProfilePanel({
 
   return (
     <div className="space-y-3">
-      {/* 0. Quick Theme Switcher Card */}
-      <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        <div className="flex items-center justify-between">
+      {/* 0. Quick Theme & Custom Wallpaper Card */}
+      <div className="liquid-card rounded-[26px] p-4">
+        <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-text)]">
+            <div className="liquid-btn-soft flex h-9 w-9 items-center justify-center rounded-2xl">
               <Palette className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-[var(--text)]">外观主题</h2>
-              <p className="text-[11px] text-[var(--text-muted)]">6 套质感皮肤，支持跟随系统明暗</p>
+              <h2 className="text-sm font-bold text-[var(--text)]">外观主题与壁纸</h2>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                {wallpaper.dataUrl ? '已开启自定义相册壁纸 · 液态玻璃模式' : '6 套质感皮肤 + 可上传自定义背景图'}
+              </p>
             </div>
           </div>
           <button
             type="button"
-            onClick={() => onChangeTheme('system')}
-            className="rounded-xl border px-2.5 py-1 text-[11px] font-semibold transition"
-            style={
-              themePref === 'system'
-                ? {
-                    backgroundColor: 'var(--accent)',
-                    color: 'var(--accent-fg)',
-                    borderColor: 'var(--accent)',
-                  }
-                : {
-                    backgroundColor: 'var(--surface-2)',
-                    color: 'var(--text-secondary)',
-                    borderColor: 'var(--border)',
-                  }
-            }
+            onClick={onOpenWallpaperSheet}
+            className="liquid-btn-primary inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold"
           >
-            跟随系统
+            <ImagePlus className="h-3.5 w-3.5" />
+            {wallpaper.dataUrl ? '调壁纸' : '设壁纸'}
           </button>
         </div>
 
@@ -291,7 +287,7 @@ export function ProfilePanel({
                 key={t.id}
                 type="button"
                 onClick={() => onChangeTheme(t.id)}
-                className="flex flex-col items-start rounded-2xl border p-2.5 text-left transition active:scale-95"
+                className="flex flex-col items-start rounded-2xl border p-2.5 text-left"
                 style={{
                   backgroundColor: t.swatches[0],
                   borderColor: active ? t.swatches[2] : 'rgba(128,128,128,0.22)',
@@ -329,10 +325,10 @@ export function ProfilePanel({
       </div>
 
       {/* 0.5 Desktop Widget Creation Card */}
-      <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+      <div className="liquid-card rounded-[26px] p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-text)]">
+            <div className="liquid-btn-soft flex h-9 w-9 items-center justify-center rounded-2xl">
               <LayoutGrid className="h-4 w-4" />
             </div>
             <div>
@@ -347,21 +343,17 @@ export function ProfilePanel({
           <button
             type="button"
             onClick={handlePinWidget}
-            className="shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold active:scale-95"
-            style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+            className="liquid-btn-primary shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold"
           >
             添加到桌面
           </button>
         </div>
 
         {/* Live miniature preview matching current theme */}
-        <div
-          className="mt-3 rounded-2xl border p-3"
-          style={{ background: 'var(--hero-bg)', borderColor: 'var(--hero-border)' }}
-        >
+        <div className="liquid-hero mt-3 rounded-2xl p-3">
           <div className="flex items-center justify-between text-[10px]">
             <span className="font-semibold text-[var(--accent-text)]">正在进行</span>
-            <span className="rounded-full bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[var(--text-muted)]">
+            <span className="liquid-chip rounded-full px-1.5 py-0.5 font-mono text-[10px]">
               3/7
             </span>
           </div>
@@ -370,7 +362,7 @@ export function ProfilePanel({
               <p className="truncate text-xs font-bold text-[var(--hero-text)]">上午深度专注块</p>
               <p className="font-mono text-[10px] text-[var(--hero-muted)]">09:00 – 10:30 · 还剩 35 分钟</p>
             </div>
-            <span className="shrink-0 rounded-xl bg-[var(--surface-2)] px-2.5 py-1 text-[10px] font-bold text-[var(--hero-text)]">
+            <span className="liquid-btn shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold">
               ✓ 完成
             </span>
           </div>
@@ -384,10 +376,10 @@ export function ProfilePanel({
       </div>
 
       {/* 1. My Rhythm & Habits Summary */}
-      <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+      <div className="liquid-card rounded-[26px] p-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-text)]">
+            <div className="liquid-btn-soft flex h-9 w-9 items-center justify-center rounded-2xl">
               <ListChecks className="h-4 w-4" />
             </div>
             <div>
@@ -400,7 +392,7 @@ export function ProfilePanel({
           <button
             type="button"
             onClick={onRestartSurvey}
-            className="inline-flex items-center gap-1 rounded-xl bg-[var(--surface-2)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text-secondary)] active:scale-95"
+            className="liquid-btn inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold"
           >
             <RotateCcw className="h-3 w-3" />
             重选偏好
@@ -411,7 +403,7 @@ export function ProfilePanel({
           {enabledHabits.map((h) => (
             <span
               key={h.id}
-              className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)]"
+              className="liquid-chip inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium"
             >
               <span>{CATEGORY_META[h.category].emoji}</span>
               <span>{h.title}</span>
@@ -422,7 +414,7 @@ export function ProfilePanel({
         <button
           type="button"
           onClick={() => toggleSection('habits')}
-          className="mt-3 flex w-full items-center justify-between rounded-2xl bg-[var(--surface-2)] px-3.5 py-2.5 text-xs font-semibold text-[var(--text-secondary)]"
+          className="liquid-btn mt-3 flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-xs font-semibold"
         >
           <span>精细调整每日习惯（增删 / 改时长）</span>
           {openSection === 'habits' ? (
@@ -440,10 +432,10 @@ export function ProfilePanel({
       </div>
 
       {/* 2. Calm Notification Controls */}
-      <div className="space-y-2.5 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+      <div className="liquid-card space-y-2.5 rounded-[26px] p-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-text)]">
+            <div className="liquid-btn-soft flex h-9 w-9 items-center justify-center rounded-2xl">
               <Bell className="h-4 w-4" />
             </div>
             <div>
@@ -456,8 +448,7 @@ export function ProfilePanel({
           <button
             type="button"
             onClick={handleEnableNotifications}
-            className="rounded-xl px-3 py-1.5 text-xs font-semibold active:scale-95"
-            style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+            className="liquid-btn-primary rounded-full px-3.5 py-1.5 text-xs font-semibold"
           >
             测试提醒
           </button>
@@ -493,14 +484,14 @@ export function ProfilePanel({
       </div>
 
       {/* 3. Collapsible AI Config */}
-      <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+      <div className="liquid-card rounded-[26px] p-4">
         <button
           type="button"
           onClick={() => toggleSection('ai')}
           className="flex w-full items-center justify-between text-left"
         >
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-text)]">
+            <div className="liquid-btn-soft flex h-9 w-9 items-center justify-center rounded-2xl">
               <Bot className="h-4 w-4" />
             </div>
             <div>
@@ -527,12 +518,9 @@ export function ProfilePanel({
                   key={p}
                   type="button"
                   onClick={() => handleSelectProvider(p)}
-                  className="rounded-xl px-2.5 py-1.5 text-xs font-semibold transition"
-                  style={
-                    aiConfig.provider === p
-                      ? { backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }
-                      : { backgroundColor: 'var(--surface-2)', color: 'var(--text-secondary)' }
-                  }
+                  className={`rounded-full px-3 py-1.5 text-xs font-semibold ${
+                    aiConfig.provider === p ? 'liquid-chip-active' : 'liquid-chip'
+                  }`}
                 >
                   {AI_PROVIDER_PRESETS[p].label}
                 </button>
@@ -662,8 +650,7 @@ export function ProfilePanel({
                 type="button"
                 disabled={testing !== null}
                 onClick={handleTestAPI}
-                className="inline-flex items-center justify-center gap-1.5 rounded-2xl py-2.5 text-xs font-semibold active:scale-95 disabled:opacity-60"
-                style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+                className="liquid-btn-primary inline-flex items-center justify-center gap-1.5 rounded-full py-2.5 text-xs font-semibold disabled:opacity-60"
               >
                 {testing === 'text' ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -676,7 +663,7 @@ export function ProfilePanel({
                 type="button"
                 disabled={testing !== null}
                 onClick={handleTestVision}
-                className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] py-2.5 text-xs font-semibold text-[var(--text)] active:scale-95 disabled:opacity-60"
+                className="liquid-btn inline-flex items-center justify-center gap-1.5 rounded-full py-2.5 text-xs font-semibold disabled:opacity-60"
               >
                 {testing === 'vision' ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -738,14 +725,14 @@ export function ProfilePanel({
       </div>
 
       {/* 4. Collapsible Cross-OS Guide & Backup */}
-      <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+      <div className="liquid-card rounded-[26px] p-4">
         <button
           type="button"
           onClick={() => toggleSection('devices')}
           className="flex w-full items-center justify-between text-left"
         >
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-text)]">
+            <div className="liquid-btn-soft flex h-9 w-9 items-center justify-center rounded-2xl">
               <Smartphone className="h-4 w-4" />
             </div>
             <div>
@@ -816,8 +803,7 @@ export function ProfilePanel({
                 <button
                   type="button"
                   onClick={handleCopyBackup}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl py-2 text-xs font-semibold active:scale-95"
-                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+                  className="liquid-btn-primary inline-flex items-center justify-center gap-1.5 rounded-full py-2 text-xs font-semibold"
                 >
                   <Copy className="h-3.5 w-3.5" />
                   复制备份文本
@@ -825,7 +811,7 @@ export function ProfilePanel({
                 <button
                   type="button"
                   onClick={handleShareBackup}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] py-2 text-xs font-semibold text-[var(--text)] active:scale-95"
+                  className="liquid-btn inline-flex items-center justify-center gap-1.5 rounded-full py-2 text-xs font-semibold"
                 >
                   <Share2 className="h-3.5 w-3.5" />
                   分享到微信/笔记
@@ -833,7 +819,7 @@ export function ProfilePanel({
                 <button
                   type="button"
                   onClick={handleExport}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] py-2 text-xs font-semibold text-[var(--text)] active:scale-95"
+                  className="liquid-btn inline-flex items-center justify-center gap-1.5 rounded-full py-2 text-xs font-semibold"
                 >
                   <Download className="h-3.5 w-3.5" />
                   存到 Download
@@ -841,7 +827,7 @@ export function ProfilePanel({
                 <button
                   type="button"
                   onClick={() => setShowPasteBox((v) => !v)}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] py-2 text-xs font-semibold text-[var(--text)] active:scale-95"
+                  className="liquid-btn inline-flex items-center justify-center gap-1.5 rounded-full py-2 text-xs font-semibold"
                 >
                   <ClipboardPaste className="h-3.5 w-3.5" />
                   粘贴文本恢复
@@ -851,7 +837,7 @@ export function ProfilePanel({
               <button
                 type="button"
                 onClick={() => importInputRef.current?.click()}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-2xl border border-dashed border-[var(--border-strong)] py-2 text-xs font-medium text-[var(--text-secondary)]"
+                className="liquid-chip inline-flex w-full items-center justify-center gap-1.5 rounded-full py-2 text-xs font-medium"
               >
                 <Upload className="h-3.5 w-3.5" />
                 或从手机 JSON 文件恢复
@@ -869,8 +855,7 @@ export function ProfilePanel({
                   <button
                     type="button"
                     onClick={handlePasteRestore}
-                    className="w-full rounded-xl py-2 text-xs font-semibold"
-                    style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+                    className="liquid-btn-primary w-full rounded-full py-2 text-xs font-semibold"
                   >
                     确认恢复全部数据
                   </button>

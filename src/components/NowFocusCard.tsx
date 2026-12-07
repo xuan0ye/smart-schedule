@@ -28,10 +28,7 @@ export function NowFocusCard({
 }: NowFocusCardProps) {
   if (!plan || plan.items.length === 0) {
     return (
-      <div
-        className="rounded-3xl border p-5"
-        style={{ background: 'var(--hero-bg)', borderColor: 'var(--hero-border)' }}
-      >
+      <div className="liquid-hero rounded-[28px] p-5">
         <div className="flex items-center justify-between text-xs text-[var(--hero-muted)]">
           <span>今日尚未排程</span>
           <span className="font-mono">{nowTimeStr}</span>
@@ -44,8 +41,7 @@ export function NowFocusCard({
         </p>
         <button
           onClick={onGoSleepTab}
-          className="mt-4 w-full rounded-2xl px-4 py-3 text-xs font-semibold transition active:scale-[0.98]"
-          style={{ backgroundColor: 'var(--hero-primary-bg)', color: 'var(--hero-primary-fg)' }}
+          className="liquid-btn-primary mt-4 w-full rounded-2xl px-4 py-3 text-xs font-semibold"
         >
           去记录睡眠
         </button>
@@ -98,14 +94,15 @@ export function NowFocusCard({
 
   return (
     <div className="space-y-2.5">
-      {/* Quiet Overdue Strip */}
+      {/* Liquid Glass Overdue Alert */}
       {overdueItems.length > 0 && (
         <div
-          className="rounded-2xl border p-3.5"
+          className="rounded-[24px] border p-3.5 backdrop-blur-xl"
           style={{
             backgroundColor: 'var(--warn-bg)',
             borderColor: 'var(--warn-border)',
             color: 'var(--warn-text)',
+            boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.45)',
           }}
         >
           <div className="flex items-start gap-2.5">
@@ -120,8 +117,11 @@ export function NowFocusCard({
               <div className="mt-2.5 flex flex-wrap gap-2">
                 <button
                   onClick={() => onComplete(overdueItems[0].id)}
-                  className="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold text-white transition active:scale-95"
-                  style={{ backgroundColor: 'var(--warn-accent)' }}
+                  className="inline-flex items-center gap-1 rounded-full border border-white/30 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm"
+                  style={{
+                    backgroundColor: 'var(--warn-accent)',
+                    boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.4)',
+                  }}
                 >
                   <Check className="h-3.5 w-3.5 stroke-[2.5]" />
                   完成「{overdueItems[0].title.slice(0, 7)}」
@@ -129,12 +129,7 @@ export function NowFocusCard({
                 <button
                   onClick={onReschedule}
                   disabled={isRescheduling}
-                  className="inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-semibold transition active:scale-95 disabled:opacity-60"
-                  style={{
-                    borderColor: 'var(--warn-border)',
-                    backgroundColor: 'var(--surface)',
-                    color: 'var(--warn-text)',
-                  }}
+                  className="liquid-btn inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold disabled:opacity-60"
                 >
                   <RefreshCw className={`h-3 w-3 ${isRescheduling ? 'animate-spin' : ''}`} />
                   {isRescheduling ? '重排中...' : '顺延重排'}
@@ -145,11 +140,8 @@ export function NowFocusCard({
         </div>
       )}
 
-      {/* Editorial Focus Card */}
-      <div
-        className="rounded-3xl border p-5 shadow-xs"
-        style={{ background: 'var(--hero-bg)', borderColor: 'var(--hero-border)' }}
-      >
+      {/* Liquid Glass Hero Focus Card */}
+      <div className="liquid-hero rounded-[28px] p-5">
         <div className="flex items-center justify-between text-xs">
           <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--accent-text)]">
             <span
@@ -160,7 +152,7 @@ export function NowFocusCard({
           </span>
           <div className="flex items-center gap-2 font-mono text-[11px] text-[var(--hero-muted)]">
             <span>{nowTimeStr}</span>
-            <span className="rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[var(--text-secondary)]">
+            <span className="liquid-chip rounded-full px-2.5 py-0.5 text-[10px] font-semibold">
               {doneCount}/{totalCount}
             </span>
           </div>
@@ -168,19 +160,17 @@ export function NowFocusCard({
 
         {focusItem ? (
           <>
-            <div className="mt-3 flex items-baseline justify-between gap-3">
-              <h2 className="text-[19px] font-bold leading-snug tracking-tight text-[var(--hero-text)]">
-                <span className="mr-1.5">{meta?.emoji}</span>
-                {focusItem.title}
-              </h2>
-            </div>
+            <h2 className="mt-3 text-[19px] font-bold leading-snug tracking-tight text-[var(--hero-text)]">
+              <span className="mr-1.5">{meta?.emoji}</span>
+              {focusItem.title}
+            </h2>
 
             <div className="mt-1.5 flex items-center gap-2 text-xs text-[var(--hero-muted)]">
               <span className="font-mono font-medium text-[var(--text-secondary)]">
                 {focusItem.startTime} – {focusItem.endTime}
               </span>
               <span>·</span>
-              <span className="font-medium text-[var(--accent-text)]">{timeBadge}</span>
+              <span className="font-semibold text-[var(--accent-text)]">{timeBadge}</span>
             </div>
 
             <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-[var(--hero-muted)]">
@@ -202,11 +192,7 @@ export function NowFocusCard({
             <div className="mt-4 flex items-center gap-2">
               <button
                 onClick={() => onComplete(focusItem.id)}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-2xl px-3.5 py-2.5 text-xs font-semibold transition active:scale-[0.98]"
-                style={{
-                  backgroundColor: 'var(--hero-primary-bg)',
-                  color: 'var(--hero-primary-fg)',
-                }}
+                className="liquid-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-full px-4 py-2.5 text-xs font-semibold"
               >
                 <Check className="h-4 w-4 stroke-[2.5]" />
                 完成了
@@ -214,11 +200,7 @@ export function NowFocusCard({
               {focusItem.status === 'pending' && (
                 <button
                   onClick={() => onStart(focusItem.id)}
-                  className="inline-flex items-center justify-center gap-1 rounded-2xl px-3.5 py-2.5 text-xs font-semibold transition active:scale-95"
-                  style={{
-                    backgroundColor: 'var(--hero-sec-bg)',
-                    color: 'var(--hero-sec-fg)',
-                  }}
+                  className="liquid-btn inline-flex items-center justify-center gap-1 rounded-full px-4 py-2.5 text-xs font-semibold"
                 >
                   <Play className="h-3.5 w-3.5" />
                   开始
@@ -226,11 +208,7 @@ export function NowFocusCard({
               )}
               <button
                 onClick={() => onSnooze(focusItem.id, 15)}
-                className="inline-flex items-center justify-center gap-1 rounded-2xl px-3 py-2.5 text-xs font-semibold transition active:scale-95"
-                style={{
-                  backgroundColor: 'var(--hero-sec-bg)',
-                  color: 'var(--hero-sec-fg)',
-                }}
+                className="liquid-btn inline-flex items-center justify-center gap-1 rounded-full px-3.5 py-2.5 text-xs font-semibold"
                 title="推迟 15 分钟"
               >
                 <FastForward className="h-3.5 w-3.5" />

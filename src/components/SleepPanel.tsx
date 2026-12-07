@@ -152,9 +152,9 @@ export function SleepPanel({
   return (
     <div className="space-y-3.5">
       {/* Universal Watch Screenshot Card */}
-      <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+      <div className="liquid-card rounded-[26px] p-4">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-text)]">
+          <div className="liquid-btn-soft flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl">
             <Watch className="h-5 w-5" />
           </div>
           <div className="min-w-0 flex-1">
@@ -177,8 +177,7 @@ export function SleepPanel({
           type="button"
           disabled={isParsing}
           onClick={() => (hasVisionKey ? fileInputRef.current?.click() : onGoSettings())}
-          className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-semibold transition active:scale-[0.98] disabled:opacity-60"
-          style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+          className="liquid-btn-primary mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-full px-4 py-2.5 text-xs font-semibold disabled:opacity-60"
         >
           {isParsing ? (
             <>
@@ -221,7 +220,7 @@ export function SleepPanel({
       </div>
 
       {/* Minimalist Sleep Check-in */}
-      <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+      <div className="liquid-card rounded-[26px] p-4">
         <div className="flex items-center justify-between">
           <div>
             <h3 className="text-sm font-bold text-[var(--text)]">今日睡眠记录</h3>
@@ -238,7 +237,7 @@ export function SleepPanel({
               setWakeTime(getCurrentTimeStr());
               setSource('manual');
             }}
-            className="inline-flex items-center gap-1 rounded-xl bg-[var(--accent-soft)] px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-text)] active:scale-95"
+            className="liquid-btn-soft inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold"
           >
             <Sun className="h-3.5 w-3.5" />
             我刚醒
@@ -246,7 +245,7 @@ export function SleepPanel({
         </div>
 
         <div className="mt-3 grid grid-cols-2 gap-2.5">
-          <div className="rounded-2xl bg-[var(--surface-2)] p-3">
+          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] p-3">
             <label className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
               <Moon className="h-3.5 w-3.5" />
               昨晚入睡
@@ -258,7 +257,7 @@ export function SleepPanel({
               className="mt-1 w-full bg-transparent font-mono text-lg font-bold text-[var(--text)] outline-none"
             />
           </div>
-          <div className="rounded-2xl bg-[var(--surface-2)] p-3">
+          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] p-3">
             <label className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
               <Sun className="h-3.5 w-3.5" />
               今早起床
@@ -288,12 +287,9 @@ export function SleepPanel({
                 key={opt.v}
                 type="button"
                 onClick={() => setFeeling(opt.v)}
-                className="rounded-xl py-2 text-xs font-semibold transition"
-                style={
-                  active
-                    ? { backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }
-                    : { backgroundColor: 'var(--surface-2)', color: 'var(--text-secondary)' }
-                }
+                className={`rounded-full py-2 text-xs font-semibold ${
+                  active ? 'liquid-chip-active' : 'liquid-chip'
+                }`}
               >
                 {opt.label}
               </button>
@@ -304,7 +300,7 @@ export function SleepPanel({
         <button
           type="button"
           onClick={() => setShowMore((v) => !v)}
-          className="mt-3 flex w-full items-center justify-between rounded-xl bg-[var(--surface-2)] px-3 py-2 text-[11px] font-medium text-[var(--text-muted)]"
+          className="liquid-btn mt-3 flex w-full items-center justify-between rounded-2xl px-3.5 py-2 text-[11px] font-medium text-[var(--text-secondary)]"
         >
           <span>补充今日备注或手环评分（可选）</span>
           {showMore ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
@@ -354,8 +350,7 @@ export function SleepPanel({
           type="button"
           disabled={isGenerating}
           onClick={handleSubmit}
-          className="mt-3.5 inline-flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3 text-xs font-bold transition active:scale-[0.98] disabled:opacity-60"
-          style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+          className="liquid-btn-primary mt-3.5 inline-flex w-full items-center justify-center gap-2 rounded-full px-4 py-3 text-xs font-bold disabled:opacity-60"
         >
           {isGenerating ? (
             <>
@@ -369,7 +364,7 @@ export function SleepPanel({
       </div>
 
       {/* 7-day Sleep Chart */}
-      <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+      <div className="liquid-card rounded-[26px] p-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">
             <TrendingUp className="h-4 w-4 text-[var(--accent-text)]" />

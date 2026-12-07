@@ -65,16 +65,16 @@ export function TimelineView({
 
   return (
     <div className="space-y-3">
-      {/* Quiet Schedule Toolbar */}
+      {/* Liquid Glass Schedule Toolbar */}
       <div className="flex items-center justify-between gap-2 px-0.5 pt-1">
         <button
           type="button"
           onClick={() => setShowSummary((v) => !v)}
-          className="inline-flex items-center gap-1.5 text-left"
+          className="liquid-chip inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-left"
         >
           <span className="text-xs font-bold text-[var(--text)]">今日时间轴</span>
-          <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-text)]">
-            {plan.energySummary}
+          <span className="text-[10px] font-semibold text-[var(--accent-text)]">
+            · {plan.energySummary}
           </span>
         </button>
 
@@ -82,7 +82,7 @@ export function TimelineView({
           <button
             onClick={onReschedule}
             disabled={isRescheduling || pendingOrActive.length === 0}
-            className="inline-flex items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--text)] transition active:scale-95 disabled:opacity-45"
+            className="liquid-btn inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold disabled:opacity-45"
           >
             <RefreshCw className={`h-3 w-3 ${isRescheduling ? 'animate-spin' : ''}`} />
             {isRescheduling
@@ -93,8 +93,7 @@ export function TimelineView({
           </button>
           <button
             onClick={onAddNew}
-            className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition active:scale-95"
-            style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+            className="liquid-btn-primary inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold"
           >
             <Plus className="h-3 w-3" />
             加一项
@@ -102,7 +101,7 @@ export function TimelineView({
           <button
             onClick={onRegenerate}
             disabled={isGenerating}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] transition active:scale-95 disabled:opacity-45"
+            className="liquid-btn inline-flex h-7.5 w-7.5 items-center justify-center rounded-full text-[var(--text-secondary)] disabled:opacity-45"
             title="重新生成今天日程"
             aria-label="重新生成今天日程"
           >
@@ -112,13 +111,13 @@ export function TimelineView({
       </div>
 
       {showSummary && (
-        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+        <div className="liquid-card rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed text-[var(--text-secondary)]">
           {plan.aiSummary}
         </div>
       )}
 
-      {/* Editorial Timeline Rows */}
-      <div className="space-y-2">
+      {/* Liquid Glass Timeline Rows */}
+      <div className="space-y-2.5">
         {plan.items.map((item) => {
           const meta = CATEGORY_META[item.category];
           const startMin = timeToMinutes(item.startTime);
@@ -135,16 +134,15 @@ export function TimelineView({
           return (
             <div
               key={item.id}
-              className={`rounded-2xl border transition-all ${
-                isDone || isSkipped ? 'opacity-60' : ''
+              className={`liquid-card rounded-[22px] transition-all ${
+                isDone || isSkipped ? 'opacity-65' : ''
               }`}
               style={{
-                backgroundColor: isNow ? 'var(--accent-soft)' : 'var(--surface)',
                 borderColor: isNow
                   ? 'var(--accent)'
                   : isOverdue
                     ? 'var(--warn-border)'
-                    : 'var(--border)',
+                    : undefined,
               }}
             >
               <div className="flex items-center gap-3 px-3.5 py-3">
@@ -153,7 +151,7 @@ export function TimelineView({
                   type="button"
                   onClick={() => onToggleDone(item.id)}
                   aria-label={isDone ? '取消完成' : '标记完成'}
-                  className="flex h-5.5 w-5.5 shrink-0 items-center justify-center rounded-full border-2 transition active:scale-90"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2"
                   style={{
                     borderColor: isDone
                       ? 'var(--success)'
@@ -162,7 +160,7 @@ export function TimelineView({
                         : isNow
                           ? 'var(--accent)'
                           : 'var(--border-strong)',
-                    backgroundColor: isDone ? 'var(--success)' : 'transparent',
+                    backgroundColor: isDone ? 'var(--success)' : 'var(--glass-btn-bg)',
                     color: isDone ? '#FFFFFF' : 'transparent',
                   }}
                 >
@@ -186,7 +184,7 @@ export function TimelineView({
                       {item.isFixed && <Lock className="h-3 w-3 text-[var(--text-muted)]" />}
                       {isNow && (
                         <span
-                          className="rounded-md px-1.5 py-0.5 text-[10px] font-semibold"
+                          className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                           style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
                         >
                           此刻
@@ -194,14 +192,14 @@ export function TimelineView({
                       )}
                       {isOverdue && (
                         <span
-                          className="rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-white"
+                          className="rounded-full px-2 py-0.5 text-[10px] font-semibold text-white"
                           style={{ backgroundColor: 'var(--warn-accent)' }}
                         >
                           未打卡
                         </span>
                       )}
                       {isSkipped && (
-                        <span className="rounded-md bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                        <span className="liquid-chip rounded-full px-2 py-0.5 text-[10px]">
                           已跳过
                         </span>
                       )}
@@ -222,7 +220,7 @@ export function TimelineView({
                   {expanded ? (
                     <ChevronUp className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
                   ) : (
-                    <ChevronDown className="h-4 w-4 shrink-0 text-[var(--text-muted)] opacity-60" />
+                    <ChevronDown className="h-4 w-4 shrink-0 text-[var(--text-muted)] opacity-65" />
                   )}
                 </button>
               </div>
@@ -245,7 +243,7 @@ export function TimelineView({
                             <button
                               type="button"
                               onClick={() => onStart(item.id)}
-                              className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-medium text-[var(--text)]"
+                              className="liquid-btn inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-medium"
                             >
                               <Play className="h-3 w-3" />
                               开始
@@ -254,7 +252,7 @@ export function TimelineView({
                           <button
                             type="button"
                             onClick={() => onSnooze(item.id, 15)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-medium text-[var(--text)]"
+                            className="liquid-btn inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-medium"
                           >
                             <FastForward className="h-3 w-3" />
                             +15分
@@ -262,7 +260,7 @@ export function TimelineView({
                           <button
                             type="button"
                             onClick={() => onSkip(item.id)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]"
+                            className="liquid-chip inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-medium"
                           >
                             <SkipForward className="h-3 w-3" />
                             跳过
@@ -273,7 +271,7 @@ export function TimelineView({
                         <button
                           type="button"
                           onClick={() => onToggleDone(item.id)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--surface-2)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)]"
+                          className="liquid-btn inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-medium"
                         >
                           <Clock className="h-3 w-3" />
                           恢复
@@ -281,11 +279,11 @@ export function TimelineView({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => onEdit(item)}
-                        className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+                        className="liquid-btn flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-secondary)]"
                         aria-label="编辑任务"
                       >
                         <Pencil className="h-3.5 w-3.5" />
@@ -293,7 +291,7 @@ export function TimelineView({
                       <button
                         type="button"
                         onClick={() => onDelete(item.id)}
-                        className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-500"
+                        className="liquid-btn flex h-7 w-7 items-center justify-center rounded-full text-rose-500"
                         aria-label="删除任务"
                       >
                         <Trash2 className="h-3.5 w-3.5" />

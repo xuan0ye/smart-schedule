@@ -267,7 +267,7 @@ export function OnboardingFlow({ initial, onComplete, onSkip }: OnboardingFlowPr
             <button
               type="button"
               onClick={() => setStep((s) => (s === 3 ? 2 : 1))}
-              className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] active:scale-95"
+              className="liquid-btn inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full"
               aria-label="上一步"
             >
               <ArrowLeft className="h-4 w-4" />
@@ -278,8 +278,7 @@ export function OnboardingFlow({ initial, onComplete, onSkip }: OnboardingFlowPr
             <button
               type="button"
               onClick={() => setStep((s) => (s === 1 ? 2 : 3))}
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl py-3.5 text-sm font-bold transition active:scale-[0.99]"
-              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+              className="liquid-btn-primary inline-flex flex-1 items-center justify-center gap-2 rounded-full py-3.5 text-sm font-bold"
             >
               下一步
               <ArrowRight className="h-4 w-4" />
@@ -288,8 +287,7 @@ export function OnboardingFlow({ initial, onComplete, onSkip }: OnboardingFlowPr
             <button
               type="button"
               onClick={handleFinish}
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl py-3.5 text-sm font-bold transition active:scale-[0.99]"
-              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+              className="liquid-btn-primary inline-flex flex-1 items-center justify-center gap-2 rounded-full py-3.5 text-sm font-bold"
             >
               进入今日计划
             </button>

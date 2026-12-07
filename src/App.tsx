@@ -39,8 +39,16 @@ import {
   loadThemePreference,
   resolveActiveTheme,
   saveThemePreference,
+  THEMES,
   type ThemePreference,
 } from './lib/themes';
+import {
+  applyWallpaperToDocument,
+  clearWallpaperConfig,
+  loadWallpaperConfig,
+  saveWallpaperConfig,
+  type WallpaperConfig,
+} from './lib/wallpaper';
 import {
   formatChineseDate,
   getCurrentTimeStr,
@@ -69,6 +77,7 @@ export function App() {
   const [surveyPrefs, setSurveyPrefs] = useState<SurveyPreferences | null>(() => loadSurveyPrefs());
   const [showOnboarding, setShowOnboarding] = useState<boolean>(() => !loadSurveyPrefs()?.completed);
   const [themePref, setThemePref] = useState<ThemePreference>(() => loadThemePreference());
+  const [wallpaper, setWallpaper] = useState<WallpaperConfig>(() => loadWallpaperConfig());
   const [themeSheetOpen, setThemeSheetOpen] = useState(false);
   const [widgetCount, setWidgetCount] = useState(0);
 
@@ -119,18 +128,62 @@ export function App() {
   }, [toast]);
 
   useEffect(() => {
-    applyThemeToDocument(themePref);
+    const active = applyThemeToDocument(themePref);
+    const meta = THEMES.find((t) => t.id === active);
+    applyWallpaperToDocument(wallpaper, Boolean(meta?.isDark));
+
     if (themePref !== 'system' || typeof window === 'undefined' || !window.matchMedia) return;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const onChange = () => applyThemeToDocument('system');
+    const onChange = () => {
+      const nextActive = applyThemeToDocument('system');
+      const nextMeta = THEMES.find((t) => t.id === nextActive);
+      applyWallpaperToDocument(wallpaper, Boolean(nextMeta?.isDark));
+    };
     mq.addEventListener?.('change', onChange);
     return () => mq.removeEventListener?.('change', onChange);
-  }, [themePref]);
+  }, [themePref, wallpaper]);
 
   const handleSelectTheme = (next: ThemePreference) => {
     setThemePref(next);
     saveThemePreference(next);
-    applyThemeToDocument(next);
+    const active = applyThemeToDocument(next);
+    const meta = THEMES.find((t) => t.id === active);
+    applyWallpaperToDocument(wallpaper, Boolean(meta?.isDark));
+  };
+
+  const handleChangeWallpaper = (next: WallpaperConfig, suggestDark?: boolean) => {
+    const saved = saveWallpaperConfig(next);
+    if (!saved) {
+      showToast('图片太大未能保存，请换一张小一点的图片', 'warn');
+      return;
+    }
+    setWallpaper(next);
+    if (suggestDark !== undefined) {
+      const currentActive = resolveActiveTheme(themePref);
+      const currentMeta = THEMES.find((t) => t.id === currentActive);
+      if (suggestDark && !currentMeta?.isDark) {
+        handleSelectTheme('ocean');
+        showToast('已应用暗色壁纸并自动切到深色液态玻璃，文字更清晰！');
+        return;
+      }
+      if (!suggestDark && currentMeta?.isDark) {
+        handleSelectTheme('paper');
+        showToast('已应用浅色壁纸并自动切到浅色液态玻璃！');
+        return;
+      }
+    }
+    const active = resolveActiveTheme(themePref);
+    const meta = THEMES.find((t) => t.id === active);
+    applyWallpaperToDocument(next, Boolean(meta?.isDark));
+  };
+
+  const handleClearWallpaper = () => {
+    const cleared = clearWallpaperConfig();
+    setWallpaper(cleared);
+    const active = resolveActiveTheme(themePref);
+    const meta = THEMES.find((t) => t.id === active);
+    applyWallpaperToDocument(cleared, Boolean(meta?.isDark));
+    showToast('已恢复纯色主题背景');
   };
 
   // Live clock every 15s
@@ -532,13 +585,42 @@ export function App() {
       (i) => (i.status === 'pending' || i.status === 'in_progress') && timeToMinutes(i.endTime) <= nowMinutes
     ).length || 0;
 
+  const activeThemeId = resolveActiveTheme(themePref);
+  const activeThemeIsDark = Boolean(THEMES.find((t) => t.id === activeThemeId)?.isDark);
+
   return (
-    <div className="app-ambient-shell min-h-screen">
+    <div className="app-ambient-shell relative min-h-screen overflow-x-hidden">
+      {/* Custom Uploaded Wallpaper Layer + Adaptive Readability Veil */}
+      {wallpaper.dataUrl && (
+        <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
+          <img
+            src={wallpaper.dataUrl}
+            alt=""
+            className="h-full w-full object-cover"
+            style={{
+              filter: wallpaper.blurPx > 0 ? `blur(${wallpaper.blurPx}px)` : undefined,
+              transform: wallpaper.blurPx > 0 ? 'scale(1.06)' : undefined,
+            }}
+          />
+          <div
+            className="absolute inset-0"
+            style={{
+              backgroundColor: activeThemeIsDark
+                ? `rgba(8, 12, 20, ${wallpaper.scrimOpacity})`
+                : `rgba(255, 255, 255, ${wallpaper.scrimOpacity})`,
+            }}
+          />
+        </div>
+      )}
+
       <div className="mx-auto flex min-h-screen max-w-md flex-col">
-        {/* Clean Minimal Header */}
+        {/* Liquid Glass Top Header */}
         <header
-          className="pt-safe sticky top-0 z-30 border-b border-[var(--border)] px-4 py-3 backdrop-blur-md"
-          style={{ backgroundColor: 'var(--surface-glass)' }}
+          className="pt-safe sticky top-0 z-30 border-b border-[var(--border)] px-4 py-3 backdrop-blur-2xl"
+          style={{
+            backgroundColor: 'var(--surface-glass)',
+            boxShadow: 'inset 0 -1px 0 var(--border)',
+          }}
         >
           <div className="flex items-center justify-between">
             <div>
@@ -549,7 +631,7 @@ export function App() {
               {activeTab === 'today' && (
                 <button
                   onClick={() => setActiveTab('sleep')}
-                  className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] active:scale-95"
+                  className="liquid-btn inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold"
                 >
                   <MoonStar className="h-3.5 w-3.5 text-[var(--accent-text)]" />
                   {sleepRecords.some((r) => r.date === today) ? '更新睡眠' : '记睡眠'}
@@ -558,9 +640,9 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setThemeSheetOpen(true)}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] active:scale-95"
-                title="切换主题"
-                aria-label="切换主题"
+                className="liquid-btn inline-flex h-8.5 w-8.5 items-center justify-center rounded-full text-[var(--text)]"
+                title="主题与壁纸"
+                aria-label="主题与壁纸"
               >
                 <Palette className="h-4 w-4" />
               </button>
@@ -570,20 +652,13 @@ export function App() {
 
         {/* In-App Alert Banner */}
         {inAppAlert && (
-          <div
-            className="mx-4 mt-3 rounded-2xl border p-3.5 shadow-md"
-            style={{
-              backgroundColor: 'var(--accent)',
-              borderColor: 'var(--accent)',
-              color: 'var(--accent-fg)',
-            }}
-          >
+          <div className="liquid-btn-primary mx-4 mt-3 rounded-[24px] p-3.5">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-start gap-2">
                 <BellRing className="mt-0.5 h-4 w-4 shrink-0" />
                 <div>
                   <p className="text-xs font-bold">{inAppAlert.title}</p>
-                  <p className="mt-0.5 text-[11px] opacity-85">{inAppAlert.body}</p>
+                  <p className="mt-0.5 text-[11px] opacity-90">{inAppAlert.body}</p>
                 </div>
               </div>
               <button onClick={() => setInAppAlert(null)} className="opacity-75 hover:opacity-100">
@@ -593,13 +668,13 @@ export function App() {
             <div className="mt-2.5 flex gap-2">
               <button
                 onClick={() => handleToggleDone(inAppAlert.taskId)}
-                className="rounded-xl bg-[var(--surface)] px-3 py-1.5 text-xs font-bold text-[var(--text)]"
+                className="liquid-btn rounded-full px-3.5 py-1.5 text-xs font-bold"
               >
                 打卡完成
               </button>
               <button
                 onClick={handleRescheduleRemaining}
-                className="rounded-xl border border-current/30 px-3 py-1.5 text-xs font-semibold"
+                className="rounded-full border border-current/35 px-3.5 py-1.5 text-xs font-semibold"
               >
                 重排剩余
               </button>
@@ -611,7 +686,7 @@ export function App() {
         {toast && (
           <div className="fixed left-1/2 top-16 z-40 w-[calc(100%-2rem)] max-w-sm -translate-x-1/2">
             <div
-              className="rounded-2xl border px-4 py-2.5 text-xs font-semibold shadow-lg"
+              className="rounded-full border px-4 py-2.5 text-center text-xs font-semibold shadow-lg backdrop-blur-2xl"
               style={
                 toast.kind === 'warn'
                   ? {
@@ -621,7 +696,7 @@ export function App() {
                     }
                   : {
                       backgroundColor: 'var(--accent)',
-                      borderColor: 'var(--accent)',
+                      borderColor: 'rgba(255,255,255,0.28)',
                       color: 'var(--accent-fg)',
                     }
               }
@@ -632,7 +707,7 @@ export function App() {
         )}
 
         {/* Main Content */}
-        <main className="flex-1 space-y-4 px-4 pb-28 pt-4">
+        <main className="flex-1 space-y-4 px-4 pb-32 pt-4">
           {activeTab === 'today' && (
             <>
               <NowFocusCard
@@ -687,8 +762,10 @@ export function App() {
               aiConfig={aiConfig}
               notifPrefs={notifPrefs}
               themePref={themePref}
+              wallpaper={wallpaper}
               widgetCount={widgetCount}
               onChangeTheme={handleSelectTheme}
+              onOpenWallpaperSheet={() => setThemeSheetOpen(true)}
               onChangeHabits={handleHabitsChange}
               onChangeAIConfig={handleAIConfigChange}
               onChangeNotifPrefs={handleNotifPrefsChange}
@@ -701,12 +778,9 @@ export function App() {
           )}
         </main>
 
-        {/* Simplified 3-Tab Bottom Bar */}
-        <nav
-          className="pb-safe fixed bottom-0 left-0 right-0 z-30 border-t border-[var(--border)] backdrop-blur-md"
-          style={{ backgroundColor: 'var(--surface-glass)' }}
-        >
-          <div className="mx-auto grid max-w-md grid-cols-3 px-4 pt-2">
+        {/* iOS 26 / HyperOS 3 Floating Liquid Glass Capsule Bottom Navigation */}
+        <div className="pb-safe pointer-events-none fixed bottom-2.5 left-0 right-0 z-30 flex justify-center px-5">
+          <nav className="liquid-bar pointer-events-auto grid w-full max-w-[340px] grid-cols-3 gap-1 rounded-[28px] p-1.5">
             {(
               [
                 { id: 'today', label: '今日', icon: CalendarClock, badge: overdueBadge },
@@ -720,14 +794,15 @@ export function App() {
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  className="relative flex flex-col items-center gap-0.5 rounded-2xl py-1.5 transition"
-                  style={{ color: active ? 'var(--accent-text)' : 'var(--text-muted)' }}
+                  className={`relative flex flex-col items-center justify-center gap-0.5 rounded-[22px] py-2 ${
+                    active ? 'liquid-btn-soft' : 'text-[var(--text-muted)]'
+                  }`}
                 >
                   <div className="relative">
-                    <Icon className={`h-5 w-5 ${active ? 'stroke-[2.3]' : 'stroke-[1.8]'}`} />
+                    <Icon className={`h-4.5 w-4.5 ${active ? 'stroke-[2.4]' : 'stroke-[1.9]'}`} />
                     {tab.badge > 0 && (
                       <span
-                        className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-bold text-white"
+                        className="absolute -right-2.5 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-bold text-white"
                         style={{ backgroundColor: 'var(--warn-accent)' }}
                       >
                         {tab.badge}
@@ -740,8 +815,8 @@ export function App() {
                 </button>
               );
             })}
-          </div>
-        </nav>
+          </nav>
+        </div>
 
         <TaskEditModal
           open={modalOpen}
@@ -754,7 +829,10 @@ export function App() {
         <ThemeSheet
           open={themeSheetOpen}
           preference={themePref}
-          onSelect={handleSelectTheme}
+          wallpaper={wallpaper}
+          onSelectTheme={handleSelectTheme}
+          onChangeWallpaper={handleChangeWallpaper}
+          onClearWallpaper={handleClearWallpaper}
           onClose={() => setThemeSheetOpen(false)}
         />
       </div>

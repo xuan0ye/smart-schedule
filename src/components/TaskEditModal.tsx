@@ -92,14 +92,14 @@ export function TaskEditModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-3 backdrop-blur-[2px] sm:items-center">
-      <div className="w-full max-w-md rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl">
+      <div className="liquid-card w-full max-w-md rounded-[30px] p-5">
         <div className="flex items-center justify-between">
           <h3 className="text-base font-bold text-[var(--text)]">
             {editingItem ? '编辑日程事项' : '添加今日事项'}
           </h3>
           <button
             onClick={onClose}
-            className="rounded-full p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-2)]"
+            className="liquid-btn flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-secondary)]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -153,12 +153,9 @@ export function TaskEditModal({
                     type="button"
                     key={cat}
                     onClick={() => setCategory(cat)}
-                    className="rounded-xl px-2.5 py-1.5 text-xs font-medium transition"
-                    style={
-                      active
-                        ? { backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }
-                        : { backgroundColor: 'var(--surface-2)', color: 'var(--text-secondary)' }
-                    }
+                    className={`rounded-full px-3 py-1.5 text-xs font-medium ${
+                      active ? 'liquid-chip-active' : 'liquid-chip'
+                    }`}
                   >
                     {m.emoji} {m.label}
                   </button>
@@ -189,12 +186,9 @@ export function TaskEditModal({
                 type="button"
                 key={p}
                 onClick={() => setPriority(p)}
-                className="rounded-xl py-2 text-xs font-semibold transition"
-                style={
-                  priority === p
-                    ? { backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }
-                    : { backgroundColor: 'var(--surface-2)', color: 'var(--text-secondary)' }
-                }
+                className={`rounded-full py-2 text-xs font-semibold ${
+                  priority === p ? 'liquid-chip-active' : 'liquid-chip'
+                }`}
               >
                 {p === 1 ? '高优必做' : p === 2 ? '中优推荐' : '弹性可选'}
               </button>
@@ -213,14 +207,13 @@ export function TaskEditModal({
             <button
               type="button"
               onClick={onClose}
-              className="flex-1 rounded-2xl border border-[var(--border)] py-2.5 text-xs font-semibold text-[var(--text-secondary)]"
+              className="liquid-btn flex-1 rounded-full py-2.5 text-xs font-semibold"
             >
               取消
             </button>
             <button
               type="submit"
-              className="flex-1 rounded-2xl py-2.5 text-xs font-semibold active:scale-95"
-              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+              className="liquid-btn-primary flex-1 rounded-full py-2.5 text-xs font-semibold"
             >
               保存
             </button>

@@ -76,7 +76,7 @@ export function HabitsPanel({ habits, onChangeHabits }: HabitsPanelProps) {
           <button
             type="button"
             onClick={() => onChangeHabits(DEFAULT_HABITS)}
-            className="rounded-xl border border-[var(--border)] p-1.5 text-[var(--text-muted)]"
+            className="liquid-btn flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-muted)]"
             title="恢复默认"
           >
             <RotateCcw className="h-3.5 w-3.5" />
@@ -84,8 +84,7 @@ export function HabitsPanel({ habits, onChangeHabits }: HabitsPanelProps) {
           <button
             type="button"
             onClick={() => setShowAdd((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold"
-            style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+            className="liquid-btn-primary inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold"
           >
             <Plus className="h-3.5 w-3.5" />
             新增
