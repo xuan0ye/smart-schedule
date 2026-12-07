@@ -38,14 +38,14 @@ export function NowFocusCard({
         </div>
         <h2 className="mt-3 text-xl font-bold tracking-tight">早安！先记录一下昨晚睡眠吧</h2>
         <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
-          上传华为运动健康睡眠截图或一键打卡起床时间，AI 立刻帮你安排好今天几点喝咖啡、喝茶、做科研、背六级单词与运动。
+          上传任意手表/手环睡眠截图或一键打卡起床时间，自动帮你排好今天几点喝咖啡、喝茶、专注做事、学习与运动。
         </p>
         <button
           onClick={onGoSleepTab}
           className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-blue-500 px-4 py-3 text-sm font-semibold text-white shadow-md transition active:scale-[0.98] hover:bg-blue-400"
         >
           <Sparkles className="h-4 w-4" />
-          导入华为手环睡眠 & 生成今日计划
+          记录睡眠 & 生成今日计划
         </button>
       </div>
     );
@@ -218,7 +218,7 @@ export function NowFocusCard({
             <div className="mt-3 py-2">
               <h2 className="text-xl font-bold text-white">今天安排已全部搞定 🎉</h2>
               <p className="mt-1 text-xs text-slate-300">
-                记得按时放下手机、戴好华为手环，争取在 {plan.targetBedTime} 前入睡，明天继续保持好节律！
+                记得按时放下手机、放松入睡，争取在 {plan.targetBedTime} 前休息，明天继续保持好节律！
               </p>
             </div>
           )}

@@ -1,20 +1,19 @@
 import { useRef, useState } from 'react';
 import {
   Camera,
-  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Loader2,
   Moon,
   Sparkles,
   Sun,
   TrendingUp,
-  Upload,
   Watch,
 } from 'lucide-react';
-import { parseHuaweiSleepScreenshot } from '../lib/aiService';
+import { parseWatchSleepScreenshot } from '../lib/aiService';
 import { analyzeSleepInsights } from '../lib/circadian';
 import {
   computeSleepDurationMinutes,
-  formatChineseDate,
   formatDuration,
   getCurrentTimeStr,
   getTodayDateStr,
@@ -65,7 +64,7 @@ function compressImageToDataUrl(file: File, maxDim = 1080): Promise<string> {
       };
       img.src = rawDataUrl;
     };
-    reader.onerror = () => reject(new Error('读取相册图片失败，请确认已允许存储/相册权限'));
+    reader.onerror = () => reject(new Error('读取相册图片失败，请确认已允许相册权限'));
     reader.readAsDataURL(file);
   });
 }
@@ -80,17 +79,17 @@ export function SleepPanel({
   const today = getTodayDateStr();
   const todayRecord = records.find((r) => r.date === today);
 
-  const [bedTime, setBedTime] = useState(todayRecord?.bedTime || '23:40');
+  const [bedTime, setBedTime] = useState(todayRecord?.bedTime || '23:30');
   const [wakeTime, setWakeTime] = useState(todayRecord?.wakeTime || '07:25');
   const [qualityScore, setQualityScore] = useState(todayRecord?.qualityScore || 83);
   const [deepSleepMinutes, setDeepSleepMinutes] = useState<string>(
-    todayRecord?.deepSleepMinutes ? String(todayRecord.deepSleepMinutes) : '105'
+    todayRecord?.deepSleepMinutes ? String(todayRecord.deepSleepMinutes) : ''
   );
   const [feeling, setFeeling] = useState<1 | 2 | 3 | 4 | 5>(todayRecord?.feeling || 4);
   const [source, setSource] = useState<SleepRecord['source']>(todayRecord?.source || 'manual');
   const [extraNote, setExtraNote] = useState('');
+  const [showMore, setShowMore] = useState(false);
 
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [isParsing, setIsParsing] = useState(false);
   const [parseMessage, setParseMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -108,23 +107,22 @@ export function SleepPanel({
     setIsParsing(true);
     try {
       const dataUrl = await compressImageToDataUrl(file);
-      setPreviewUrl(dataUrl);
-      const parsed = await parseHuaweiSleepScreenshot(dataUrl, aiConfig);
+      const parsed = await parseWatchSleepScreenshot(dataUrl, aiConfig);
       setBedTime(parsed.bedTime);
       setWakeTime(parsed.wakeTime);
       setQualityScore(parsed.qualityScore);
       if (parsed.deepSleepMinutes !== undefined) {
         setDeepSleepMinutes(String(parsed.deepSleepMinutes));
       }
-      setSource('huawei_screenshot');
+      setSource('watch_screenshot');
       setParseMessage({
         type: 'ok',
-        text: `识图成功：${parsed.bedTime} 入睡 → ${parsed.wakeTime} 起床（${formatDuration(parsed.durationMinutes)}，评分 ${parsed.qualityScore}）。${parsed.summary || ''}`,
+        text: `识别成功：${parsed.bedTime} → ${parsed.wakeTime}（${formatDuration(parsed.durationMinutes)}，评分 ${parsed.qualityScore}）。确认后点下方按钮即可更新今日安排。`,
       });
     } catch (err) {
       setParseMessage({
         type: 'err',
-        text: err instanceof Error ? err.message : '截图识别失败，请检查视觉模型配置后重试',
+        text: err instanceof Error ? err.message : '截图识别失败，请在「我的 → AI 配置」测试识图模型',
       });
     } finally {
       setIsParsing(false);
@@ -132,20 +130,7 @@ export function SleepPanel({
     }
   };
 
-  const handleDemoHuaweiParse = () => {
-    setBedTime('23:52');
-    setWakeTime('07:18');
-    setQualityScore(81);
-    setDeepSleepMinutes('98');
-    setFeeling(4);
-    setSource('huawei_screenshot');
-    setParseMessage({
-      type: 'ok',
-      text: '已载入模拟华为手环数据（23:52 → 07:18，7小时26分，评分81）。配置通义千问/Gemini API Key 后即可真实识图。',
-    });
-  };
-
-  const handleSubmit = async (useAI: boolean) => {
+  const handleSubmit = async () => {
     const record: SleepRecord = {
       id: todayRecord?.id || uid('sleep'),
       date: today,
@@ -159,27 +144,25 @@ export function SleepPanel({
       note: extraNote.trim() || undefined,
       createdAt: new Date().toISOString(),
     };
-    await onSaveSleepAndGenerate(record, extraNote.trim(), useAI);
+    await onSaveSleepAndGenerate(record, extraNote.trim(), hasMainKey);
   };
 
   const chartRecords = [...records].slice(0, 7).reverse();
   const targetMin = Math.round(aiConfig.targetSleepHours * 60);
 
   return (
-    <div className="space-y-4">
-      {/* Huawei Band Screenshot Import Card */}
-      <div className="rounded-3xl border border-blue-200/80 bg-gradient-to-br from-blue-50 via-white to-sky-50 p-4 shadow-xs">
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-blue-600 text-white shadow-sm">
-              <Watch className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">华为手环睡眠截图 · AI 自动导入</h2>
-              <p className="text-[11px] text-slate-500">
-                在「华为运动健康」截一张昨晚睡眠详情图，直接上传自动提取数据
-              </p>
-            </div>
+    <div className="space-y-3.5">
+      {/* Universal Watch Screenshot Card */}
+      <div className="rounded-3xl border border-blue-200/70 bg-gradient-to-br from-blue-50/80 via-white to-sky-50/70 p-4 shadow-2xs">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-blue-600 text-white">
+            <Watch className="h-5 w-5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h2 className="text-sm font-bold text-slate-900">手表 / 手环截图自动导入</h2>
+            <p className="text-[11px] text-slate-500">
+              通用支持 Apple Watch、华为、小米、荣耀、Garmin、三星等睡眠截图
+            </p>
           </div>
         </div>
 
@@ -191,60 +174,31 @@ export function SleepPanel({
           className="hidden"
         />
 
-        <div className="mt-3 flex flex-wrap gap-2">
+        <div className="mt-3 flex gap-2">
           <button
             type="button"
             disabled={isParsing}
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-blue-600 px-3.5 py-2.5 text-xs font-semibold text-white shadow-sm transition active:scale-95 disabled:opacity-60"
+            onClick={() => (hasVisionKey ? fileInputRef.current?.click() : onGoSettings())}
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white transition active:scale-95 disabled:opacity-60"
           >
             {isParsing ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                正在 AI 识图解析...
+                正在识别睡眠截图...
+              </>
+            ) : hasVisionKey ? (
+              <>
+                <Camera className="h-4 w-4" />
+                上传睡眠截图
               </>
             ) : (
               <>
                 <Camera className="h-4 w-4" />
-                选择华为运动健康截图
+                配置 AI 识图 Key 后解锁截图导入
               </>
             )}
           </button>
-
-          {!hasVisionKey && (
-            <button
-              type="button"
-              onClick={handleDemoHuaweiParse}
-              className="inline-flex items-center gap-1 rounded-2xl border border-blue-200 bg-white px-3 py-2.5 text-xs font-semibold text-blue-700 transition active:scale-95"
-            >
-              <Upload className="h-3.5 w-3.5" />
-              模拟导入
-            </button>
-          )}
         </div>
-
-        {!hasVisionKey && (
-          <div className="mt-2.5 flex items-center justify-between rounded-xl bg-white/80 px-3 py-2 text-[11px] text-slate-600">
-            <span>配置视觉模型 Key 后即可直接识别手环截图</span>
-            <button onClick={onGoSettings} className="font-semibold text-blue-600 underline">
-              去配置
-            </button>
-          </div>
-        )}
-
-        {previewUrl && (
-          <div className="mt-3 flex items-center gap-3 rounded-2xl border border-slate-200 bg-white p-2">
-            <img
-              src={previewUrl}
-              alt="华为睡眠截图预览"
-              className="h-16 w-12 rounded-xl object-cover"
-            />
-            <div className="text-xs text-slate-600">
-              <p className="font-semibold text-slate-800">已加载睡眠截图</p>
-              <p className="text-[11px] text-slate-500">下方表单已自动同步解析结果，可微调后保存。</p>
-            </div>
-          </div>
-        )}
 
         {parseMessage && (
           <div
@@ -259,12 +213,14 @@ export function SleepPanel({
         )}
       </div>
 
-      {/* Sleep Check-in Form */}
-      <div className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-xs">
+      {/* Minimalist Sleep Check-in */}
+      <div className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-2xs">
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="text-sm font-bold text-slate-900">今日起床打卡 & 睡眠记录</h3>
-            <p className="text-[11px] text-slate-500">{formatChineseDate(today)}</p>
+            <h3 className="text-sm font-bold text-slate-900">今日睡眠记录</h3>
+            <p className="text-[11px] text-slate-500">
+              共睡 <strong className="font-mono text-slate-800">{formatDuration(durationMinutes)}</strong>
+            </p>
           </div>
           <button
             type="button"
@@ -272,16 +228,16 @@ export function SleepPanel({
               setWakeTime(getCurrentTimeStr());
               setSource('manual');
             }}
-            className="inline-flex items-center gap-1 rounded-xl bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-200 transition active:scale-95"
+            className="inline-flex items-center gap-1 rounded-xl bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-200 active:scale-95"
           >
             <Sun className="h-3.5 w-3.5" />
-            我刚醒 ({getCurrentTimeStr()})
+            我刚醒
           </button>
         </div>
 
-        <div className="mt-3.5 grid grid-cols-2 gap-3">
+        <div className="mt-3 grid grid-cols-2 gap-2.5">
           <div className="rounded-2xl bg-slate-50 p-3">
-            <label className="flex items-center gap-1 text-[11px] font-semibold text-slate-500">
+            <label className="flex items-center gap-1 text-[11px] font-medium text-slate-500">
               <Moon className="h-3.5 w-3.5 text-indigo-500" />
               昨晚入睡
             </label>
@@ -293,7 +249,7 @@ export function SleepPanel({
             />
           </div>
           <div className="rounded-2xl bg-slate-50 p-3">
-            <label className="flex items-center gap-1 text-[11px] font-semibold text-slate-500">
+            <label className="flex items-center gap-1 text-[11px] font-medium text-slate-500">
               <Sun className="h-3.5 w-3.5 text-amber-500" />
               今早起床
             </label>
@@ -306,46 +262,8 @@ export function SleepPanel({
           </div>
         </div>
 
-        {/* Computed summary strip */}
-        <div className="mt-3 flex items-center justify-between rounded-2xl bg-slate-900 px-3.5 py-2.5 text-xs text-white">
-          <span>昨晚总睡眠时长</span>
-          <span className="font-mono text-sm font-bold text-sky-300">
-            {formatDuration(durationMinutes)}
-          </span>
-        </div>
-
-        <div className="mt-3.5 grid grid-cols-2 gap-3">
-          <div>
-            <label className="flex items-center justify-between text-xs font-semibold text-slate-700">
-              <span>手环睡眠评分</span>
-              <span className="font-mono text-blue-600">{qualityScore} 分</span>
-            </label>
-            <input
-              type="range"
-              min={40}
-              max={100}
-              value={qualityScore}
-              onChange={(e) => setQualityScore(Number(e.target.value))}
-              className="mt-2 w-full accent-blue-600"
-            />
-          </div>
-          <div>
-            <label className="text-xs font-semibold text-slate-700">深睡时长（分钟，可选）</label>
-            <input
-              type="number"
-              min={0}
-              max={360}
-              value={deepSleepMinutes}
-              onChange={(e) => setDeepSleepMinutes(e.target.value)}
-              placeholder="例如 110"
-              className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-sm outline-none focus:border-blue-500"
-            />
-          </div>
-        </div>
-
-        <div className="mt-3.5">
-          <label className="text-xs font-semibold text-slate-700">醒来精力体感</label>
-          <div className="mt-1.5 grid grid-cols-5 gap-1.5">
+        <div className="mt-3">
+          <div className="grid grid-cols-5 gap-1.5">
             {(
               [
                 { v: 1, label: '很困' },
@@ -361,7 +279,7 @@ export function SleepPanel({
                 onClick={() => setFeeling(opt.v)}
                 className={`rounded-xl py-2 text-xs font-semibold transition ${
                   feeling === opt.v
-                    ? 'bg-blue-600 text-white shadow-xs'
+                    ? 'bg-slate-900 text-white'
                     : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                 }`}
               >
@@ -371,124 +289,112 @@ export function SleepPanel({
           </div>
         </div>
 
-        <div className="mt-3.5">
-          <label className="text-xs font-semibold text-slate-700">
-            今天有什么特别安排？（告诉 AI）
-          </label>
-          <input
-            type="text"
-            value={extraNote}
-            onChange={(e) => setExtraNote(e.target.value)}
-            placeholder="例如：下午3点要开组会 / 今天想多背一轮六级单词 / 稍微有点累"
-            className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs outline-none focus:border-blue-500 focus:bg-white"
-          />
-        </div>
+        {/* Optional advanced fields collapsed by default */}
+        <button
+          type="button"
+          onClick={() => setShowMore((v) => !v)}
+          className="mt-3 flex w-full items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-[11px] font-medium text-slate-500"
+        >
+          <span>补充今日备注或手环评分（可选）</span>
+          {showMore ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+        </button>
 
-        <div className="mt-4 flex flex-col gap-2">
-          <button
-            type="button"
-            disabled={isGenerating}
-            onClick={() => handleSubmit(hasMainKey)}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 px-4 py-3 text-xs font-bold text-white shadow-md transition active:scale-[0.98] disabled:opacity-60"
-          >
-            {isGenerating ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                正在为你规划今日节律日程...
-              </>
-            ) : (
-              <>
-                <Sparkles className="h-4 w-4 text-amber-300" />
-                {hasMainKey ? '保存睡眠并用 AI 定制今日日程' : '保存睡眠并按科学节律生成今日日程'}
-              </>
-            )}
-          </button>
+        {showMore && (
+          <div className="mt-2.5 space-y-2.5 rounded-2xl bg-slate-50 p-3">
+            <input
+              type="text"
+              value={extraNote}
+              onChange={(e) => setExtraNote(e.target.value)}
+              placeholder="今日特别安排，如：下午3点开会 / 今天有点累排松一点"
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-blue-500"
+            />
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="flex justify-between text-[11px] text-slate-600">
+                  <span>睡眠评分</span>
+                  <span className="font-mono font-bold text-blue-600">{qualityScore}</span>
+                </label>
+                <input
+                  type="range"
+                  min={40}
+                  max={100}
+                  value={qualityScore}
+                  onChange={(e) => setQualityScore(Number(e.target.value))}
+                  className="mt-1.5 w-full accent-blue-600"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-slate-600">深睡（分钟）</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={360}
+                  value={deepSleepMinutes}
+                  onChange={(e) => setDeepSleepMinutes(e.target.value)}
+                  placeholder="可选"
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs outline-none"
+                />
+              </div>
+            </div>
+          </div>
+        )}
 
-          {hasMainKey && (
-            <button
-              type="button"
-              disabled={isGenerating}
-              onClick={() => handleSubmit(false)}
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-2xl border border-slate-200 bg-slate-50 py-2 text-[11px] font-semibold text-slate-600"
-            >
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              离线秒排（使用内置昼夜节律算法）
-            </button>
+        <button
+          type="button"
+          disabled={isGenerating}
+          onClick={handleSubmit}
+          className="mt-3.5 inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 px-4 py-3 text-xs font-bold text-white shadow-sm transition active:scale-[0.98] disabled:opacity-60"
+        >
+          {isGenerating ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              正在更新今日计划...
+            </>
+          ) : (
+            <>
+              <Sparkles className="h-4 w-4 text-amber-300" />
+              保存并更新今日安排
+            </>
           )}
-        </div>
+        </button>
       </div>
 
-      {/* 7-day Sleep Trend & Sleep Debt */}
-      <div className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-xs">
+      {/* Clean 7-day Sleep Chart */}
+      <div className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-2xs">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">
             <TrendingUp className="h-4 w-4 text-blue-600" />
-            <h3 className="text-sm font-bold text-slate-900">近 7 天睡眠节律 & 睡眠债</h3>
+            <h3 className="text-sm font-bold text-slate-900">近 7 天睡眠</h3>
           </div>
-          <span
-            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-              insights.recoveryMode
-                ? 'bg-amber-50 text-amber-700'
-                : 'bg-emerald-50 text-emerald-700'
-            }`}
-          >
-            {insights.energyLabel}
+          <span className="text-xs font-medium text-slate-500">
+            均值 <strong className="font-mono text-slate-800">{formatDuration(insights.avgDurationMinutes)}</strong>
           </span>
         </div>
 
-        <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-          <div className="rounded-2xl bg-slate-50 p-2.5">
-            <p className="text-[11px] text-slate-500">近期均值</p>
-            <p className="mt-0.5 font-mono text-sm font-bold text-slate-900">
-              {formatDuration(insights.avgDurationMinutes)}
-            </p>
-          </div>
-          <div className="rounded-2xl bg-slate-50 p-2.5">
-            <p className="text-[11px] text-slate-500">累计睡眠债</p>
-            <p
-              className={`mt-0.5 font-mono text-sm font-bold ${
-                insights.sleepDebtMinutes > 60 ? 'text-amber-600' : 'text-emerald-600'
-              }`}
-            >
-              {insights.sleepDebtMinutes > 0 ? formatDuration(insights.sleepDebtMinutes) : '无欠觉'}
-            </p>
-          </div>
-          <div className="rounded-2xl bg-slate-50 p-2.5">
-            <p className="text-[11px] text-slate-500">目标睡眠</p>
-            <p className="mt-0.5 font-mono text-sm font-bold text-slate-900">
-              {aiConfig.targetSleepHours}小时
-            </p>
-          </div>
-        </div>
-
-        {/* Bar Chart */}
         {chartRecords.length > 0 && (
-          <div className="mt-4">
-            <div className="flex h-28 items-end justify-between gap-2 px-1">
-              {chartRecords.map((rec) => {
-                const pct = Math.min(100, Math.max(18, Math.round((rec.durationMinutes / 540) * 100)));
-                const metTarget = rec.durationMinutes >= targetMin;
-                const hoursText = (rec.durationMinutes / 60).toFixed(1);
-                return (
-                  <div key={rec.id} className="flex flex-1 flex-col items-center gap-1">
-                    <span className="font-mono text-[10px] font-semibold text-slate-500">
-                      {hoursText}h
-                    </span>
-                    <div className="flex h-20 w-full items-end justify-center">
-                      <div
-                        className={`w-full max-w-[26px] rounded-t-xl transition-all ${
-                          metTarget
-                            ? 'bg-gradient-to-t from-blue-600 to-sky-400'
-                            : 'bg-gradient-to-t from-amber-500 to-amber-300'
-                        }`}
-                        style={{ height: `${pct}%` }}
-                      />
-                    </div>
-                    <span className="text-[10px] text-slate-400">{rec.date.slice(5)}</span>
+          <div className="mt-3.5 flex h-24 items-end justify-between gap-2 px-1">
+            {chartRecords.map((rec) => {
+              const pct = Math.min(100, Math.max(18, Math.round((rec.durationMinutes / 540) * 100)));
+              const metTarget = rec.durationMinutes >= targetMin;
+              return (
+                <div key={rec.id} className="flex flex-1 flex-col items-center gap-1">
+                  <span className="font-mono text-[10px] font-semibold text-slate-500">
+                    {(rec.durationMinutes / 60).toFixed(1)}h
+                  </span>
+                  <div className="flex h-16 w-full items-end justify-center">
+                    <div
+                      className={`w-full max-w-[24px] rounded-t-xl ${
+                        metTarget
+                          ? 'bg-gradient-to-t from-blue-600 to-sky-400'
+                          : 'bg-gradient-to-t from-amber-500 to-amber-300'
+                      }`}
+                      style={{ height: `${pct}%` }}
+                    />
                   </div>
-                );
-              })}
-            </div>
+                  <span className="text-[10px] text-slate-400">{rec.date.slice(5)}</span>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

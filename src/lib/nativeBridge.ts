@@ -40,7 +40,7 @@ export function buildWidgetSnapshot(
       currentTitle: '今日尚未生成节律计划',
       currentTimeRange: '打开朝夕智排 · 录入睡眠',
       currentCategory: 'routine',
-      nextTitle: '一键导入华为手环睡眠截图',
+      nextTitle: '上传手表睡眠截图或一键打卡',
       nextTime: '--:--',
       overdueCount: 0,
       overdueTitle: '',

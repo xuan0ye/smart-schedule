@@ -1,4 +1,4 @@
-name: Build Xiaomi Android APK
+name: Build Android APK
 
 on:
   push:
@@ -28,7 +28,7 @@ jobs:
           npm install
           npm run build
 
-      - name: Add Capacitor Android platform & inject Xiaomi widget/lockscreen plugin
+      - name: Add Capacitor Android platform & inject widget and lockscreen plugin
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
@@ -45,5 +45,5 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rhythmai-xiaomi15pro-debug-apk
+          name: rhythmai-android-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk

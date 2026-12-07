@@ -88,4 +88,4 @@ if (!manifest.includes('TodayScheduleWidget')) {
 }
 
 fs.writeFileSync(manifestPath, manifest, 'utf8');
-console.log('[inject-android-native] 已成功注入小米桌面小组件、锁屏常驻通知插件与通知权限！');
+console.log('[inject-android-native] 已成功注入 Android 桌面小组件、锁屏常驻通知插件与通知权限！');

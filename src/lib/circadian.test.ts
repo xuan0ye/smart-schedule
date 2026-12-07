@@ -4,7 +4,7 @@ import {
   generateCircadianPlan,
   rescheduleRemainingCircadian,
 } from './circadian';
-import { DEFAULT_AI_CONFIG, DEFAULT_HABITS } from './storage';
+import { buildHabitsFromSurvey, DEFAULT_AI_CONFIG, DEFAULT_HABITS } from './storage';
 import { computeCaffeineCutoff, computeSleepDurationMinutes, timeToMinutes } from './time';
 import type { SleepRecord } from '../types/schedule';
 
@@ -93,5 +93,22 @@ describe('circadian scheduler & anti-forget reschedule engine', () => {
       (i) => (i.category === 'caffeine' || i.category === 'tea') && i.status === 'pending'
     );
     expect(pendingLateCaffeine).toHaveLength(0);
+  });
+
+  it('builds a tailored, minimal habit set from 3-step onboarding survey', () => {
+    const habits = buildHabitsFromSurvey({
+      completed: true,
+      role: 'worker',
+      selectedHabitIds: ['coffee', 'focus', 'exercise'],
+      targetBedTime: '23:00',
+      usesWatch: true,
+    });
+
+    const enabled = habits.filter((h) => h.enabled);
+    expect(enabled.some((h) => h.category === 'caffeine')).toBe(true);
+    expect(enabled.some((h) => h.category === 'exercise')).toBe(true);
+    expect(enabled.some((h) => h.category === 'tea')).toBe(false);
+    expect(enabled.some((h) => h.category === 'study')).toBe(false);
+    expect(enabled.some((h) => h.title.includes('工作'))).toBe(true);
   });
 });

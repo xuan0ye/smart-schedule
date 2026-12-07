@@ -5,6 +5,8 @@ import type {
   HabitTemplate,
   NotificationPrefs,
   SleepRecord,
+  SurveyPreferences,
+  UserRolePreset,
 } from '../types/schedule';
 import { getTodayDateStr } from './time';
 
@@ -14,7 +16,7 @@ const KEYS = {
   dayPlans: 'rhythmai_day_plans_v1',
   aiConfig: 'rhythmai_ai_config_v1',
   notifPrefs: 'rhythmai_notif_prefs_v1',
-  carryOver: 'rhythmai_carryover_v1',
+  surveyPrefs: 'rhythmai_survey_prefs_v1',
 } as const;
 
 export const AI_PROVIDER_PRESETS: Record<
@@ -74,7 +76,7 @@ export const DEFAULT_HABITS: HabitTemplate[] = [
     preferredWindow: 'morning_early',
     priority: 2,
     enabled: true,
-    description: '醒来先喝 300ml 温水并接触自然光，快速校准生物钟',
+    description: '醒来先喝温水并接触自然光，快速校准生物钟',
     offsetAfterWakeMin: 5,
     reminderFollowUpMin: 10,
   },
@@ -86,42 +88,42 @@ export const DEFAULT_HABITS: HabitTemplate[] = [
     preferredWindow: 'morning_early',
     priority: 2,
     enabled: true,
-    description: '醒后 60-90 分钟皮质醇自然回落后饮用，提神更稳且减少下午犯困',
+    description: '醒后 60-90 分钟皮质醇回落后饮用，提神更稳且不易下午犯困',
     caffeineSafe: true,
     offsetAfterWakeMin: 75,
     reminderFollowUpMin: 15,
   },
   {
     id: 'habit_research_am',
-    title: '上午深度科研专注块',
+    title: '上午深度专注块',
     category: 'research',
     durationMinutes: 90,
     preferredWindow: 'morning_peak',
     priority: 1,
     enabled: true,
-    description: '趁上午认知精力高峰推进论文阅读、实验代码或数据推导',
+    description: '趁上午认知精力高峰推进最核心的科研、学习或工作任务',
     reminderFollowUpMin: 10,
   },
   {
     id: 'habit_cet6_am',
-    title: '六级核心单词记忆（新词）',
+    title: '背单词 / 备考核心记忆',
     category: 'study',
     durationMinutes: 30,
     preferredWindow: 'morning_peak',
     priority: 1,
     enabled: true,
-    description: '背诵 30-50 个六级高频词，配合例句和读音强化记忆',
+    description: '趁上午记忆效率高完成当日新词或核心知识点积累',
     reminderFollowUpMin: 10,
   },
   {
     id: 'habit_lunch_rest',
-    title: '午饭 + 短暂闭目午休',
+    title: '午饭 + 短暂午休',
     category: 'rest',
     durationMinutes: 45,
     preferredWindow: 'midday',
     priority: 2,
     enabled: true,
-    description: '饭后避免久坐，午休控制在 20 分钟左右，防止睡沉影响下午效率',
+    description: '午休控制在 20 分钟左右，防止睡沉影响下午效率',
     reminderFollowUpMin: 15,
   },
   {
@@ -132,41 +134,41 @@ export const DEFAULT_HABITS: HabitTemplate[] = [
     preferredWindow: 'afternoon',
     priority: 2,
     enabled: true,
-    description: '午后轻度咖啡因+茶氨酸平稳提神，严格安排在咖啡因截止时间前',
+    description: '午后轻度提神，严格安排在咖啡因截止时间前，不干扰夜间睡眠',
     caffeineSafe: true,
     reminderFollowUpMin: 15,
   },
   {
     id: 'habit_research_pm',
-    title: '下午科研推进 / 实验整理',
+    title: '下午主力推进块',
     category: 'research',
     durationMinutes: 90,
     preferredWindow: 'afternoon',
     priority: 1,
     enabled: true,
-    description: '处理实验跑数、图表整理、文献笔记或阶段性总结',
+    description: '推进实验、项目开发、写作整理或阶段复盘',
     reminderFollowUpMin: 10,
   },
   {
     id: 'habit_exercise',
     title: '傍晚轻运动 / 慢跑或拉伸',
     category: 'exercise',
-    durationMinutes: 35,
+    durationMinutes: 30,
     preferredWindow: 'evening',
     priority: 1,
     enabled: true,
-    description: '傍晚体温高峰适合适度运动，释放科研压力并提升夜间深睡比例',
+    description: '傍晚体温高峰适合适度运动，释放压力并提升夜间深睡质量',
     reminderFollowUpMin: 15,
   },
   {
     id: 'habit_cet6_pm',
-    title: '六级单词复盘 + 听力磨耳',
+    title: '晚间单词复盘 / 听力巩固',
     category: 'study',
     durationMinutes: 25,
     preferredWindow: 'night',
     priority: 1,
     enabled: true,
-    description: '按遗忘曲线复习上午背过的单词，顺带听一段六级真题听力',
+    description: '按遗忘曲线复习当天内容，睡眠期间进一步巩固记忆',
     reminderFollowUpMin: 10,
   },
   {
@@ -177,10 +179,103 @@ export const DEFAULT_HABITS: HabitTemplate[] = [
     preferredWindow: 'night',
     priority: 2,
     enabled: true,
-    description: '核对今日未完成任务并转入明日，调暗灯光准备戴好华为手环入睡',
+    description: '核对今日未完成事项，调暗灯光准备入睡',
     reminderFollowUpMin: 10,
   },
 ];
+
+export const ROLE_PRESETS: Record<
+  UserRolePreset,
+  {
+    label: string;
+    subtitle: string;
+    emoji: string;
+    focusAmTitle: string;
+    focusPmTitle: string;
+    studyAmTitle: string;
+    studyPmTitle: string;
+    persona: string;
+    defaultPicks: string[];
+  }
+> = {
+  researcher: {
+    label: '科研 / 读研备考',
+    subtitle: '深度科研 + 英语考试 + 科学提神',
+    emoji: '🔬',
+    focusAmTitle: '上午深度科研专注块',
+    focusPmTitle: '下午科研推进 / 实验整理',
+    studyAmTitle: '六级 / 英语单词记忆',
+    studyPmTitle: '晚间单词复盘 + 听力',
+    persona: '平时以科研与学习为主，希望科学安排喝咖啡、下午茶、深度学习、背单词与适量运动，避免忙起来忘事。',
+    defaultPicks: ['coffee', 'tea', 'focus', 'study', 'exercise', 'winddown'],
+  },
+  student: {
+    label: '在校学习 / 备考',
+    subtitle: '高效复习 + 记忆巩固 + 劳逸结合',
+    emoji: '📚',
+    focusAmTitle: '上午核心课程 / 刷题专注',
+    focusPmTitle: '下午专题复习 / 整理笔记',
+    studyAmTitle: '单词 / 核心考点背诵',
+    studyPmTitle: '晚间错题与单词复盘',
+    persona: '在校备考节奏，希望每天有清晰的学习主线、定时背单词复习，并保持规律运动和作息。',
+    defaultPicks: ['coffee', 'focus', 'study', 'exercise', 'winddown'],
+  },
+  worker: {
+    label: '上班族高效节律',
+    subtitle: '精力管理 + 午休恢复 + 下班运动',
+    emoji: '💼',
+    focusAmTitle: '上午核心高优工作块',
+    focusPmTitle: '下午项目推进 / 沟通处理',
+    studyAmTitle: '个人成长 / 英语充电',
+    studyPmTitle: '晚间轻量阅读学习',
+    persona: '职场通勤作息，希望合理安排咖啡和下午茶提神，在精力高峰处理难题，下班后留出运动和放松时间。',
+    defaultPicks: ['coffee', 'tea', 'focus', 'exercise', 'winddown'],
+  },
+  freelancer: {
+    label: '自由职业 / 居家自律',
+    subtitle: '防拖延锚点 + 弹性工作 + 规律睡眠',
+    emoji: '✨',
+    focusAmTitle: '上午核心创作 / 产出块',
+    focusPmTitle: '下午主线任务推进',
+    studyAmTitle: '每日技能 / 语言精进',
+    studyPmTitle: '晚间复盘与灵感整理',
+    persona: '时间较自由但容易拖延或忘记吃饭运动，需要清晰的每日时间锚点与温和提醒。',
+    defaultPicks: ['coffee', 'tea', 'focus', 'exercise', 'winddown'],
+  },
+};
+
+export function buildHabitsFromSurvey(survey: SurveyPreferences): HabitTemplate[] {
+  const preset = ROLE_PRESETS[survey.role] || ROLE_PRESETS.researcher;
+  const picks = new Set(survey.selectedHabitIds);
+
+  return DEFAULT_HABITS.map((h) => {
+    let title = h.title;
+    if (h.id === 'habit_research_am') title = preset.focusAmTitle;
+    if (h.id === 'habit_research_pm') title = preset.focusPmTitle;
+    if (h.id === 'habit_cet6_am') title = preset.studyAmTitle;
+    if (h.id === 'habit_cet6_pm') title = preset.studyPmTitle;
+
+    let enabled = true;
+    if (h.id === 'habit_coffee') enabled = picks.has('coffee');
+    else if (h.id === 'habit_tea') enabled = picks.has('tea');
+    else if (h.id === 'habit_research_am' || h.id === 'habit_research_pm') enabled = picks.has('focus');
+    else if (h.id === 'habit_cet6_am' || h.id === 'habit_cet6_pm') enabled = picks.has('study');
+    else if (h.id === 'habit_exercise') enabled = picks.has('exercise');
+    else if (h.id === 'habit_winddown') enabled = picks.has('winddown');
+    else if (h.id === 'habit_hydrate') enabled = picks.has('hydrate') || picks.has('coffee');
+    else if (h.id === 'habit_lunch_rest') enabled = picks.has('nap');
+
+    return { ...h, title, enabled };
+  });
+}
+
+export function loadSurveyPrefs(): SurveyPreferences | null {
+  return safeRead<SurveyPreferences | null>(KEYS.surveyPrefs, null);
+}
+
+export function saveSurveyPrefs(prefs: SurveyPreferences): void {
+  safeWrite(KEYS.surveyPrefs, prefs);
+}
 
 export const DEFAULT_AI_CONFIG: AIConfig = {
   provider: 'qwen',
@@ -251,7 +346,7 @@ export function loadSleepRecords(): SleepRecord[] {
       awakeCount: 1,
       feeling: presets.feeling,
       source: 'manual',
-      note: '示例历史数据（导入你的华为手环记录后将自动更新）',
+      note: '示例历史数据（录入你的睡眠记录后将自动更新）',
       createdAt: d.toISOString(),
     };
   });

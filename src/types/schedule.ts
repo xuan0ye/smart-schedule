@@ -34,9 +34,19 @@ export interface SleepRecord {
   remSleepMinutes?: number;
   awakeCount?: number;
   feeling: 1 | 2 | 3 | 4 | 5;
-  source: 'manual' | 'huawei_screenshot' | 'health_import';
+  source: 'manual' | 'watch_screenshot' | 'huawei_screenshot' | 'health_import';
   note?: string;
   createdAt: string;
+}
+
+export type UserRolePreset = 'researcher' | 'student' | 'worker' | 'freelancer';
+
+export interface SurveyPreferences {
+  completed: boolean;
+  role: UserRolePreset;
+  selectedHabitIds: string[];
+  targetBedTime: string;
+  usesWatch: boolean;
 }
 
 export interface HabitTemplate {

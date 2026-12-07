@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { BellRing, CalendarClock, ListChecks, MoonStar, Settings, X } from 'lucide-react';
-import { HabitsPanel } from './components/HabitsPanel';
+import { BellRing, CalendarClock, MoonStar, User, X } from 'lucide-react';
 import { NowFocusCard } from './components/NowFocusCard';
-import { SettingsPanel } from './components/SettingsPanel';
+import { OnboardingFlow } from './components/OnboardingFlow';
+import { ProfilePanel } from './components/ProfilePanel';
 import { SleepPanel } from './components/SleepPanel';
 import { TaskEditModal } from './components/TaskEditModal';
 import { TimelineView } from './components/TimelineView';
@@ -15,16 +15,20 @@ import {
   type InAppAlert,
 } from './lib/notifications';
 import {
+  buildHabitsFromSurvey,
   loadAIConfig,
   loadDayPlans,
   loadHabits,
   loadNotifPrefs,
   loadSleepRecords,
+  loadSurveyPrefs,
+  ROLE_PRESETS,
   saveAIConfig,
   saveDayPlans,
   saveHabits,
   saveNotifPrefs,
   saveSleepRecords,
+  saveSurveyPrefs,
 } from './lib/storage';
 import {
   formatChineseDate,
@@ -40,15 +44,19 @@ import type {
   NotificationPrefs,
   ScheduleItem,
   SleepRecord,
+  SurveyPreferences,
 } from './types/schedule';
 
-type ActiveTab = 'today' | 'sleep' | 'habits' | 'settings';
+type ActiveTab = 'today' | 'sleep' | 'profile';
 
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('today');
   const [today, setToday] = useState(() => getTodayDateStr());
   const [nowTimeStr, setNowTimeStr] = useState(() => getCurrentTimeStr());
   const [nowMinutes, setNowMinutes] = useState(() => timeToMinutes(getCurrentTimeStr()));
+
+  const [surveyPrefs, setSurveyPrefs] = useState<SurveyPreferences | null>(() => loadSurveyPrefs());
+  const [showOnboarding, setShowOnboarding] = useState<boolean>(() => !loadSurveyPrefs()?.completed);
 
   const [sleepRecords, setSleepRecords] = useState<SleepRecord[]>(() => loadSleepRecords());
   const [habits, setHabits] = useState<HabitTemplate[]>(() => loadHabits());
@@ -92,11 +100,11 @@ export function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 4200);
+    const t = window.setTimeout(() => setToast(null), 4800);
     return () => window.clearTimeout(t);
   }, [toast]);
 
-  // Live clock + web reminder loop every 15s
+  // Live clock every 15s
   useEffect(() => {
     const tick = () => {
       const nextDate = getTodayDateStr();
@@ -111,7 +119,7 @@ export function App() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Sync reminders & native Xiaomi widget/lockscreen card whenever plan/prefs/minute changes
+  // Sync reminders & Android widget/lockscreen card
   useEffect(() => {
     void syncNativeWidgetAndLockscreen(todayPlan, nowMinutes, notifPrefs.ongoingLockScreenCard);
     const alert = checkWebNotifications(todayPlan, nowMinutes, notifPrefs);
@@ -138,6 +146,52 @@ export function App() {
     [today]
   );
 
+  const handleCompleteOnboarding = (prefs: SurveyPreferences) => {
+    saveSurveyPrefs(prefs);
+    setSurveyPrefs(prefs);
+
+    const nextHabits = buildHabitsFromSurvey(prefs);
+    setHabits(nextHabits);
+    saveHabits(nextHabits);
+
+    const rolePreset = ROLE_PRESETS[prefs.role];
+    const nextConfig: AIConfig = {
+      ...aiConfig,
+      targetBedTime: prefs.targetBedTime,
+      userPersona: rolePreset.persona,
+    };
+    setAIConfig(nextConfig);
+    saveAIConfig(nextConfig);
+
+    const generated = generateCircadianPlan({
+      date: today,
+      sleepRecord: sleepRecords[0],
+      recentRecords: sleepRecords,
+      habits: nextHabits,
+      aiConfig: nextConfig,
+    });
+    const nextMap = { ...dayPlans, [today]: generated };
+    setDayPlans(nextMap);
+    saveDayPlans(nextMap);
+
+    setShowOnboarding(false);
+    setActiveTab('today');
+    showToast('已按你的偏好生成今日计划，随时可微调！');
+  };
+
+  const handleSkipOnboarding = () => {
+    const fallback: SurveyPreferences = surveyPrefs || {
+      completed: true,
+      role: 'researcher',
+      selectedHabitIds: ROLE_PRESETS.researcher.defaultPicks,
+      targetBedTime: aiConfig.targetBedTime || '23:30',
+      usesWatch: true,
+    };
+    saveSurveyPrefs({ ...fallback, completed: true });
+    setSurveyPrefs({ ...fallback, completed: true });
+    setShowOnboarding(false);
+  };
+
   const handleSaveSleepAndGenerate = async (
     record: SleepRecord,
     extraNote: string,
@@ -162,7 +216,7 @@ export function App() {
           fixedItems,
           extraNote,
         });
-        showToast('已根据华为手环睡眠记录由 AI 生成今日节律日程！');
+        showToast('已根据睡眠记录由 AI 更新今日日程！');
       } else {
         generated = generateCircadianPlan({
           date: today,
@@ -173,7 +227,7 @@ export function App() {
           fixedItems,
           extraNote,
         });
-        showToast('已按昼夜节律科学算法生成今日日程！');
+        showToast('已按昼夜节律更新今日日程！');
       }
 
       const nextMap = { ...dayPlans, [today]: generated };
@@ -181,7 +235,6 @@ export function App() {
       saveDayPlans(nextMap);
       setActiveTab('today');
     } catch (err) {
-      // Fallback to circadian engine if AI API fails so user is never stuck
       const fallback = generateCircadianPlan({
         date: today,
         sleepRecord: record,
@@ -196,7 +249,7 @@ export function App() {
       saveDayPlans(nextMap);
       setActiveTab('today');
       showToast(
-        `AI 接口暂不可用（${err instanceof Error ? err.message : '网络错误'}），已自动切换内置节律算法为你排好日程。`,
+        `AI 接口暂不可用（${err instanceof Error ? err.message : '网络错误'}），已自动切换内置节律排程。`,
         'warn'
       );
     } finally {
@@ -210,9 +263,9 @@ export function App() {
       latestSleep || {
         id: 'quick_today',
         date: today,
-        bedTime: '23:35',
+        bedTime: '23:30',
         wakeTime: '07:25',
-        durationMinutes: 470,
+        durationMinutes: 475,
         qualityScore: 82,
         feeling: 4,
         source: 'manual',
@@ -238,14 +291,13 @@ export function App() {
           setDayPlans(nextMap);
           saveDayPlans(nextMap);
           setInAppAlert(null);
-          showToast('AI 已为你重新平衡今天剩下的时间！');
+          showToast('AI 已重新平衡今天剩余安排！');
           return;
         } catch (err) {
           showToast(
-            `AI 重排调用失败（${err instanceof Error ? err.message : '接口异常'}），已自动改用内置节律算法重排。`,
+            `AI 重排失败（${err instanceof Error ? err.message : '接口异常'}），已自动用内置节律重排。`,
             'warn'
           );
-          // Fallback to deterministic circadian rescheduler below
         }
       }
 
@@ -260,10 +312,10 @@ export function App() {
 
       if (droppedCaffeineTitles.length > 0) {
         showToast(
-          `已顺延 ${movedCount} 项安排；为防失眠已自动跳过 ${droppedCaffeineTitles.join('、')}。`
+          `已顺延 ${movedCount} 项；为防影响今晚睡眠已自动跳过 ${droppedCaffeineTitles.join('、')}。`
         );
       } else {
-        showToast(movedCount > 0 ? `已为你智能顺延重排 ${movedCount} 项剩余任务！` : '当前剩余时间安排已很合理。');
+        showToast(movedCount > 0 ? `已顺延重排 ${movedCount} 项剩余任务！` : '当前剩余时间安排已很合理。');
       }
     } finally {
       setIsRescheduling(false);
@@ -297,7 +349,7 @@ export function App() {
         return item;
       }),
     }));
-    showToast('已开始专注计时，加油！');
+    showToast('已开始专注计时');
   };
 
   const handleSkipTask = (id: string) => {
@@ -331,7 +383,7 @@ export function App() {
         .sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime)),
     }));
     if (inAppAlert?.taskId === id) setInAppAlert(null);
-    showToast(`已顺延 ${deltaMinutes} 分钟，到点再提醒你。`);
+    showToast(`已顺延 ${deltaMinutes} 分钟`);
   };
 
   const handleDeleteTask = (id: string) => {
@@ -355,7 +407,7 @@ export function App() {
         items: nextItems,
       };
     });
-    showToast(editingItem ? '日程事项已更新' : '已添加到今日时间表');
+    showToast(editingItem ? '已更新事项' : '已加入今日时间表');
   };
 
   const handleHabitsChange = (next: HabitTemplate[]) => {
@@ -378,8 +430,18 @@ export function App() {
     setHabits(loadHabits());
     setDayPlans(loadDayPlans());
     setNotifPrefs(loadNotifPrefs());
-    showToast('已同步恢复所有本地数据');
+    showToast('已同步恢复所有数据');
   };
+
+  if (showOnboarding) {
+    return (
+      <OnboardingFlow
+        initial={surveyPrefs}
+        onComplete={handleCompleteOnboarding}
+        onSkip={handleSkipOnboarding}
+      />
+    );
+  }
 
   const overdueBadge =
     todayPlan?.items.filter(
@@ -389,31 +451,26 @@ export function App() {
   return (
     <div className="min-h-screen bg-[#F6F5F1] text-slate-900">
       <div className="mx-auto flex min-h-screen max-w-md flex-col">
-        {/* Sticky Top Header */}
-        <header className="pt-safe sticky top-0 z-30 border-b border-slate-200/70 bg-[#F6F5F1]/90 px-4 py-3 backdrop-blur-md">
+        {/* Clean Minimal Header */}
+        <header className="pt-safe sticky top-0 z-30 border-b border-slate-200/60 bg-[#F6F5F1]/90 px-4 py-3 backdrop-blur-md">
           <div className="flex items-center justify-between">
             <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-base font-extrabold tracking-tight text-slate-900">
-                  朝夕智排
-                </h1>
-                <span className="rounded-full bg-blue-100/80 px-2 py-0.5 text-[10px] font-bold text-blue-700">
-                  RhythmAI
-                </span>
-              </div>
+              <h1 className="text-base font-extrabold tracking-tight text-slate-900">朝夕智排</h1>
               <p className="text-[11px] font-medium text-slate-500">{formatChineseDate(today)}</p>
             </div>
-            <button
-              onClick={() => setActiveTab('sleep')}
-              className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs active:scale-95"
-            >
-              <MoonStar className="h-3.5 w-3.5 text-indigo-500" />
-              {sleepRecords.some((r) => r.date === today) ? '已录睡眠' : '录手环睡眠'}
-            </button>
+            {activeTab === 'today' && (
+              <button
+                onClick={() => setActiveTab('sleep')}
+                className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs active:scale-95"
+              >
+                <MoonStar className="h-3.5 w-3.5 text-indigo-500" />
+                {sleepRecords.some((r) => r.date === today) ? '更新睡眠' : '记睡眠'}
+              </button>
+            )}
           </div>
         </header>
 
-        {/* Live In-App Reminder Banner */}
+        {/* In-App Alert Banner */}
         {inAppAlert && (
           <div className="mx-4 mt-3 rounded-2xl border border-blue-300 bg-blue-600 p-3.5 text-white shadow-lg">
             <div className="flex items-start justify-between gap-2">
@@ -433,26 +490,24 @@ export function App() {
                 onClick={() => handleToggleDone(inAppAlert.taskId)}
                 className="rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-blue-700"
               >
-                立即打卡完成
+                打卡完成
               </button>
               <button
                 onClick={handleRescheduleRemaining}
                 className="rounded-xl bg-blue-500 px-3 py-1.5 text-xs font-semibold text-white ring-1 ring-white/30"
               >
-                顺延/重排剩余
+                重排剩余
               </button>
             </div>
           </div>
         )}
 
-        {/* Toast feedback */}
+        {/* Toast */}
         {toast && (
           <div className="fixed left-1/2 top-16 z-40 w-[calc(100%-2rem)] max-w-sm -translate-x-1/2">
             <div
               className={`rounded-2xl px-4 py-2.5 text-xs font-semibold shadow-lg ${
-                toast.kind === 'warn'
-                  ? 'bg-amber-900 text-amber-50'
-                  : 'bg-slate-900 text-white'
+                toast.kind === 'warn' ? 'bg-amber-900 text-amber-50' : 'bg-slate-900 text-white'
               }`}
             >
               {toast.text}
@@ -506,34 +561,32 @@ export function App() {
               aiConfig={aiConfig}
               isGenerating={isGenerating}
               onSaveSleepAndGenerate={handleSaveSleepAndGenerate}
-              onGoSettings={() => setActiveTab('settings')}
+              onGoSettings={() => setActiveTab('profile')}
             />
           )}
 
-          {activeTab === 'habits' && (
-            <HabitsPanel habits={habits} onChangeHabits={handleHabitsChange} />
-          )}
-
-          {activeTab === 'settings' && (
-            <SettingsPanel
+          {activeTab === 'profile' && (
+            <ProfilePanel
+              habits={habits}
               aiConfig={aiConfig}
               notifPrefs={notifPrefs}
+              onChangeHabits={handleHabitsChange}
               onChangeAIConfig={handleAIConfigChange}
               onChangeNotifPrefs={handleNotifPrefsChange}
               onDataImported={handleReloadAll}
+              onRestartSurvey={() => setShowOnboarding(true)}
             />
           )}
         </main>
 
-        {/* Bottom Navigation Bar */}
-        <nav className="pb-safe fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200/80 bg-white/95 backdrop-blur-md">
-          <div className="mx-auto grid max-w-md grid-cols-4 px-2 pt-2">
+        {/* Simplified 3-Tab Bottom Bar */}
+        <nav className="pb-safe fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200/70 bg-white/95 backdrop-blur-md">
+          <div className="mx-auto grid max-w-md grid-cols-3 px-4 pt-2">
             {(
               [
                 { id: 'today', label: '今日', icon: CalendarClock, badge: overdueBadge },
-                { id: 'sleep', label: '手环睡眠', icon: MoonStar, badge: 0 },
-                { id: 'habits', label: '日常习惯', icon: ListChecks, badge: 0 },
-                { id: 'settings', label: 'AI与设置', icon: Settings, badge: 0 },
+                { id: 'sleep', label: '睡眠', icon: MoonStar, badge: 0 },
+                { id: 'profile', label: '我的', icon: User, badge: 0 },
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;

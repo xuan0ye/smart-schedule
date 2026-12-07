@@ -416,7 +416,7 @@ export async function rescheduleWithAI(params: {
   };
 }
 
-export async function parseHuaweiSleepScreenshot(
+export async function parseWatchSleepScreenshot(
   imageDataUrl: string,
   aiConfig: AIConfig
 ): Promise<ParsedSleepResult> {
@@ -425,11 +425,12 @@ export async function parseHuaweiSleepScreenshot(
   const visionModel = (aiConfig.visionModel?.trim() || aiConfig.model).trim();
 
   if (!visionApiKey) {
-    throw new Error('请先在「设置」里填写支持识图的大模型 API Key（如通义千问 qwen-vl-plus / Gemini / GPT-4o-mini）');
+    throw new Error('请先在「我的 → AI 模型配置」中填写支持识图的大模型 API Key');
   }
 
   // Put instructions inside the user multimodal turn for maximum compatibility across DashScope VL / OpenAI / Gemini gateways
-  const promptText = `你是睡眠数据提取助手，请准确识别这张华为运动健康（Huawei Health）等手环 App 睡眠详情截图中的：入睡时间、起床时间、总睡眠时长（分钟）、睡眠评分（0-100）、深睡时长（分钟）、浅睡时长（分钟）、快速眼动REM时长（分钟）、清醒次数。
+  const promptText = `你是睡眠数据提取助手，专门识别各类智能手表、手环或健康 App（包括 Apple 健康/Apple Watch、华为运动健康、小米运动健康、荣耀运动健康、Garmin Connect、OPPO/vivo 健康、Samsung Health、Sleep Cycle 等）的睡眠详情截图。
+请准确读取截图中的：入睡时间、起床时间、总睡眠时长（分钟）、睡眠评分（0-100）、深睡时长（分钟）、浅睡时长（分钟）、快速眼动REM时长（分钟）、清醒次数。
 请严格只输出以下格式的 JSON（不要输出任何额外解释文字）：
 {
   "bedTime": "HH:mm",
@@ -483,6 +484,8 @@ export async function parseHuaweiSleepScreenshot(
       typeof parsed.lightSleepMinutes === 'number' ? Math.round(parsed.lightSleepMinutes) : undefined,
     remSleepMinutes: typeof parsed.remSleepMinutes === 'number' ? Math.round(parsed.remSleepMinutes) : undefined,
     awakeCount: typeof parsed.awakeCount === 'number' ? Math.round(parsed.awakeCount) : undefined,
-    summary: parsed.summary || '已从华为运动健康截图识别睡眠数据',
+    summary: parsed.summary || '已从手表/手环睡眠截图自动识别数据',
   };
 }
+
+export const parseHuaweiSleepScreenshot = parseWatchSleepScreenshot;
