@@ -1,0 +1,18 @@
+{
+  "name": "朝夕智排 · AI 节律日程助手",
+  "short_name": "朝夕智排",
+  "description": "结合华为手环睡眠记录与 AI 昼夜节律动态日程规划、超时提醒与一键顺延助手",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F6F5F1",
+  "theme_color": "#2563EB",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,574 @@
+import { useCallback, useEffect, useState } from 'react';
+import { BellRing, CalendarClock, ListChecks, MoonStar, Settings, X } from 'lucide-react';
+import { HabitsPanel } from './components/HabitsPanel';
+import { NowFocusCard } from './components/NowFocusCard';
+import { SettingsPanel } from './components/SettingsPanel';
+import { SleepPanel } from './components/SleepPanel';
+import { TaskEditModal } from './components/TaskEditModal';
+import { TimelineView } from './components/TimelineView';
+import { generateScheduleWithAI, rescheduleWithAI } from './lib/aiService';
+import { generateCircadianPlan, rescheduleRemainingCircadian } from './lib/circadian';
+import { syncNativeWidgetAndLockscreen } from './lib/nativeBridge';
+import {
+  checkWebNotifications,
+  scheduleNativeReminders,
+  type InAppAlert,
+} from './lib/notifications';
+import {
+  loadAIConfig,
+  loadDayPlans,
+  loadHabits,
+  loadNotifPrefs,
+  loadSleepRecords,
+  saveAIConfig,
+  saveDayPlans,
+  saveHabits,
+  saveNotifPrefs,
+  saveSleepRecords,
+} from './lib/storage';
+import {
+  formatChineseDate,
+  getCurrentTimeStr,
+  getTodayDateStr,
+  minutesToTime,
+  timeToMinutes,
+} from './lib/time';
+import type {
+  AIConfig,
+  DayPlan,
+  HabitTemplate,
+  NotificationPrefs,
+  ScheduleItem,
+  SleepRecord,
+} from './types/schedule';
+
+type ActiveTab = 'today' | 'sleep' | 'habits' | 'settings';
+
+export function App() {
+  const [activeTab, setActiveTab] = useState<ActiveTab>('today');
+  const [today, setToday] = useState(() => getTodayDateStr());
+  const [nowTimeStr, setNowTimeStr] = useState(() => getCurrentTimeStr());
+  const [nowMinutes, setNowMinutes] = useState(() => timeToMinutes(getCurrentTimeStr()));
+
+  const [sleepRecords, setSleepRecords] = useState<SleepRecord[]>(() => loadSleepRecords());
+  const [habits, setHabits] = useState<HabitTemplate[]>(() => loadHabits());
+  const [aiConfig, setAIConfig] = useState<AIConfig>(() => loadAIConfig());
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPrefs>(() => loadNotifPrefs());
+  const [dayPlans, setDayPlans] = useState<Record<string, DayPlan>>(() => {
+    const stored = loadDayPlans();
+    const todayKey = getTodayDateStr();
+    if (!stored[todayKey]) {
+      const initialRecords = loadSleepRecords();
+      const initialHabits = loadHabits();
+      const initialConfig = loadAIConfig();
+      const initialPlan = generateCircadianPlan({
+        date: todayKey,
+        sleepRecord: initialRecords[0],
+        recentRecords: initialRecords,
+        habits: initialHabits,
+        aiConfig: initialConfig,
+      });
+      const seeded = { ...stored, [todayKey]: initialPlan };
+      saveDayPlans(seeded);
+      return seeded;
+    }
+    return stored;
+  });
+
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [isRescheduling, setIsRescheduling] = useState(false);
+  const [toast, setToast] = useState<{ kind: 'info' | 'warn'; text: string } | null>(null);
+  const [inAppAlert, setInAppAlert] = useState<InAppAlert | null>(null);
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState<ScheduleItem | null>(null);
+
+  const todayPlan = dayPlans[today];
+  const hasAIKey = Boolean(aiConfig.apiKey.trim());
+
+  const showToast = useCallback((text: string, kind: 'info' | 'warn' = 'info') => {
+    setToast({ kind, text });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 4200);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  // Live clock + web reminder loop every 15s
+  useEffect(() => {
+    const tick = () => {
+      const nextDate = getTodayDateStr();
+      const nextTime = getCurrentTimeStr();
+      const nextMin = timeToMinutes(nextTime);
+      setToday(nextDate);
+      setNowTimeStr(nextTime);
+      setNowMinutes(nextMin);
+    };
+    tick();
+    const timer = window.setInterval(tick, 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Sync reminders & native Xiaomi widget/lockscreen card whenever plan/prefs/minute changes
+  useEffect(() => {
+    void syncNativeWidgetAndLockscreen(todayPlan, nowMinutes, notifPrefs.ongoingLockScreenCard);
+    const alert = checkWebNotifications(todayPlan, nowMinutes, notifPrefs);
+    if (alert) {
+      setInAppAlert(alert);
+    }
+  }, [todayPlan, nowMinutes, notifPrefs]);
+
+  useEffect(() => {
+    void scheduleNativeReminders(todayPlan, notifPrefs);
+  }, [todayPlan, notifPrefs]);
+
+  const updateTodayPlan = useCallback(
+    (updater: (prev: DayPlan) => DayPlan) => {
+      setDayPlans((prev) => {
+        const current = prev[today];
+        if (!current) return prev;
+        const nextPlan = updater(current);
+        const nextMap = { ...prev, [today]: nextPlan };
+        saveDayPlans(nextMap);
+        return nextMap;
+      });
+    },
+    [today]
+  );
+
+  const handleSaveSleepAndGenerate = async (
+    record: SleepRecord,
+    extraNote: string,
+    useAI: boolean
+  ) => {
+    const nextRecords = [record, ...sleepRecords.filter((r) => r.date !== record.date)];
+    setSleepRecords(nextRecords);
+    saveSleepRecords(nextRecords);
+
+    const fixedItems = todayPlan?.items.filter((i) => i.isFixed) || [];
+    setIsGenerating(true);
+
+    try {
+      let generated: DayPlan;
+      if (useAI && aiConfig.apiKey.trim()) {
+        generated = await generateScheduleWithAI({
+          date: today,
+          sleepRecord: record,
+          recentRecords: nextRecords,
+          habits,
+          aiConfig,
+          fixedItems,
+          extraNote,
+        });
+        showToast('已根据华为手环睡眠记录由 AI 生成今日节律日程！');
+      } else {
+        generated = generateCircadianPlan({
+          date: today,
+          sleepRecord: record,
+          recentRecords: nextRecords,
+          habits,
+          aiConfig,
+          fixedItems,
+          extraNote,
+        });
+        showToast('已按昼夜节律科学算法生成今日日程！');
+      }
+
+      const nextMap = { ...dayPlans, [today]: generated };
+      setDayPlans(nextMap);
+      saveDayPlans(nextMap);
+      setActiveTab('today');
+    } catch (err) {
+      // Fallback to circadian engine if AI API fails so user is never stuck
+      const fallback = generateCircadianPlan({
+        date: today,
+        sleepRecord: record,
+        recentRecords: nextRecords,
+        habits,
+        aiConfig,
+        fixedItems,
+        extraNote,
+      });
+      const nextMap = { ...dayPlans, [today]: fallback };
+      setDayPlans(nextMap);
+      saveDayPlans(nextMap);
+      setActiveTab('today');
+      showToast(
+        `AI 接口暂不可用（${err instanceof Error ? err.message : '网络错误'}），已自动切换内置节律算法为你排好日程。`,
+        'warn'
+      );
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  const handleRegenerateToday = async () => {
+    const latestSleep = sleepRecords.find((r) => r.date === today) || sleepRecords[0];
+    await handleSaveSleepAndGenerate(
+      latestSleep || {
+        id: 'quick_today',
+        date: today,
+        bedTime: '23:35',
+        wakeTime: '07:25',
+        durationMinutes: 470,
+        qualityScore: 82,
+        feeling: 4,
+        source: 'manual',
+        createdAt: new Date().toISOString(),
+      },
+      '',
+      hasAIKey
+    );
+  };
+
+  const handleRescheduleRemaining = async () => {
+    if (!todayPlan) return;
+    setIsRescheduling(true);
+    try {
+      if (hasAIKey) {
+        try {
+          const nextPlan = await rescheduleWithAI({
+            plan: todayPlan,
+            nowTime: nowTimeStr,
+            aiConfig,
+          });
+          const nextMap = { ...dayPlans, [today]: nextPlan };
+          setDayPlans(nextMap);
+          saveDayPlans(nextMap);
+          setInAppAlert(null);
+          showToast('AI 已为你重新平衡今天剩下的时间！');
+          return;
+        } catch {
+          // Fallback to deterministic circadian rescheduler below
+        }
+      }
+
+      const { plan: nextPlan, movedCount, droppedCaffeineTitles } = rescheduleRemainingCircadian(
+        todayPlan,
+        nowMinutes
+      );
+      const nextMap = { ...dayPlans, [today]: nextPlan };
+      setDayPlans(nextMap);
+      saveDayPlans(nextMap);
+      setInAppAlert(null);
+
+      if (droppedCaffeineTitles.length > 0) {
+        showToast(
+          `已顺延 ${movedCount} 项安排；为防失眠已自动跳过 ${droppedCaffeineTitles.join('、')}。`
+        );
+      } else {
+        showToast(movedCount > 0 ? `已为你智能顺延重排 ${movedCount} 项剩余任务！` : '当前剩余时间安排已很合理。');
+      }
+    } finally {
+      setIsRescheduling(false);
+    }
+  };
+
+  const handleToggleDone = (id: string) => {
+    updateTodayPlan((prev) => ({
+      ...prev,
+      updatedAt: new Date().toISOString(),
+      items: prev.items.map((item) => {
+        if (item.id !== id) return item;
+        const nextStatus = item.status === 'done' || item.status === 'skipped' ? 'pending' : 'done';
+        return {
+          ...item,
+          status: nextStatus,
+          completedAt: nextStatus === 'done' ? new Date().toISOString() : undefined,
+        };
+      }),
+    }));
+    if (inAppAlert?.taskId === id) setInAppAlert(null);
+  };
+
+  const handleStartTask = (id: string) => {
+    updateTodayPlan((prev) => ({
+      ...prev,
+      updatedAt: new Date().toISOString(),
+      items: prev.items.map((item) => {
+        if (item.id === id) return { ...item, status: 'in_progress' };
+        if (item.status === 'in_progress') return { ...item, status: 'pending' };
+        return item;
+      }),
+    }));
+    showToast('已开始专注计时，加油！');
+  };
+
+  const handleSkipTask = (id: string) => {
+    updateTodayPlan((prev) => ({
+      ...prev,
+      updatedAt: new Date().toISOString(),
+      items: prev.items.map((item) => (item.id === id ? { ...item, status: 'skipped' } : item)),
+    }));
+    if (inAppAlert?.taskId === id) setInAppAlert(null);
+  };
+
+  const handleSnoozeTask = (id: string, deltaMinutes: number) => {
+    updateTodayPlan((prev) => ({
+      ...prev,
+      updatedAt: new Date().toISOString(),
+      items: prev.items
+        .map((item) => {
+          if (item.id !== id) return item;
+          const baseStart = Math.max(timeToMinutes(item.startTime), nowMinutes);
+          const nextStart = Math.min(23 * 60 + 30, baseStart + deltaMinutes);
+          const nextEnd = Math.min(23 * 60 + 55, nextStart + item.durationMinutes);
+          return {
+            ...item,
+            startTime: minutesToTime(nextStart),
+            endTime: minutesToTime(nextEnd),
+            status: 'pending' as const,
+            snoozeCount: item.snoozeCount + 1,
+            reason: `已手动顺延 ${deltaMinutes} 分钟至 ${minutesToTime(nextStart)}。`,
+          };
+        })
+        .sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime)),
+    }));
+    if (inAppAlert?.taskId === id) setInAppAlert(null);
+    showToast(`已顺延 ${deltaMinutes} 分钟，到点再提醒你。`);
+  };
+
+  const handleDeleteTask = (id: string) => {
+    updateTodayPlan((prev) => ({
+      ...prev,
+      updatedAt: new Date().toISOString(),
+      items: prev.items.filter((item) => item.id !== id),
+    }));
+  };
+
+  const handleSaveTaskModal = (saved: ScheduleItem) => {
+    updateTodayPlan((prev) => {
+      const exists = prev.items.some((i) => i.id === saved.id);
+      const nextItems = exists
+        ? prev.items.map((i) => (i.id === saved.id ? saved : i))
+        : [...prev.items, saved];
+      nextItems.sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
+      return {
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        items: nextItems,
+      };
+    });
+    showToast(editingItem ? '日程事项已更新' : '已添加到今日时间表');
+  };
+
+  const handleHabitsChange = (next: HabitTemplate[]) => {
+    setHabits(next);
+    saveHabits(next);
+  };
+
+  const handleAIConfigChange = (next: AIConfig) => {
+    setAIConfig(next);
+    saveAIConfig(next);
+  };
+
+  const handleNotifPrefsChange = (next: NotificationPrefs) => {
+    setNotifPrefs(next);
+    saveNotifPrefs(next);
+  };
+
+  const handleReloadAll = () => {
+    setSleepRecords(loadSleepRecords());
+    setHabits(loadHabits());
+    setDayPlans(loadDayPlans());
+    setNotifPrefs(loadNotifPrefs());
+    showToast('已同步恢复所有本地数据');
+  };
+
+  const overdueBadge =
+    todayPlan?.items.filter(
+      (i) => (i.status === 'pending' || i.status === 'in_progress') && timeToMinutes(i.endTime) <= nowMinutes
+    ).length || 0;
+
+  return (
+    <div className="min-h-screen bg-[#F6F5F1] text-slate-900">
+      <div className="mx-auto flex min-h-screen max-w-md flex-col">
+        {/* Sticky Top Header */}
+        <header className="pt-safe sticky top-0 z-30 border-b border-slate-200/70 bg-[#F6F5F1]/90 px-4 py-3 backdrop-blur-md">
+          <div className="flex items-center justify-between">
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-base font-extrabold tracking-tight text-slate-900">
+                  朝夕智排
+                </h1>
+                <span className="rounded-full bg-blue-100/80 px-2 py-0.5 text-[10px] font-bold text-blue-700">
+                  RhythmAI
+                </span>
+              </div>
+              <p className="text-[11px] font-medium text-slate-500">{formatChineseDate(today)}</p>
+            </div>
+            <button
+              onClick={() => setActiveTab('sleep')}
+              className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs active:scale-95"
+            >
+              <MoonStar className="h-3.5 w-3.5 text-indigo-500" />
+              {sleepRecords.some((r) => r.date === today) ? '已录睡眠' : '录手环睡眠'}
+            </button>
+          </div>
+        </header>
+
+        {/* Live In-App Reminder Banner */}
+        {inAppAlert && (
+          <div className="mx-4 mt-3 rounded-2xl border border-blue-300 bg-blue-600 p-3.5 text-white shadow-lg">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <BellRing className="mt-0.5 h-4 w-4 shrink-0 animate-bounce text-amber-300" />
+                <div>
+                  <p className="text-xs font-bold">{inAppAlert.title}</p>
+                  <p className="mt-0.5 text-[11px] text-blue-100">{inAppAlert.body}</p>
+                </div>
+              </div>
+              <button onClick={() => setInAppAlert(null)} className="text-blue-200 hover:text-white">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-2.5 flex gap-2">
+              <button
+                onClick={() => handleToggleDone(inAppAlert.taskId)}
+                className="rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-blue-700"
+              >
+                立即打卡完成
+              </button>
+              <button
+                onClick={handleRescheduleRemaining}
+                className="rounded-xl bg-blue-500 px-3 py-1.5 text-xs font-semibold text-white ring-1 ring-white/30"
+              >
+                顺延/重排剩余
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Toast feedback */}
+        {toast && (
+          <div className="fixed left-1/2 top-16 z-40 w-[calc(100%-2rem)] max-w-sm -translate-x-1/2">
+            <div
+              className={`rounded-2xl px-4 py-2.5 text-xs font-semibold shadow-lg ${
+                toast.kind === 'warn'
+                  ? 'bg-amber-900 text-amber-50'
+                  : 'bg-slate-900 text-white'
+              }`}
+            >
+              {toast.text}
+            </div>
+          </div>
+        )}
+
+        {/* Main Content */}
+        <main className="flex-1 space-y-4 px-4 pb-28 pt-4">
+          {activeTab === 'today' && (
+            <>
+              <NowFocusCard
+                plan={todayPlan}
+                nowMinutes={nowMinutes}
+                nowTimeStr={nowTimeStr}
+                isRescheduling={isRescheduling}
+                onComplete={handleToggleDone}
+                onStart={handleStartTask}
+                onSnooze={handleSnoozeTask}
+                onReschedule={handleRescheduleRemaining}
+                onGoSleepTab={() => setActiveTab('sleep')}
+              />
+              <TimelineView
+                plan={todayPlan}
+                nowMinutes={nowMinutes}
+                hasAIKey={hasAIKey}
+                isGenerating={isGenerating}
+                isRescheduling={isRescheduling}
+                onToggleDone={handleToggleDone}
+                onStart={handleStartTask}
+                onSkip={handleSkipTask}
+                onSnooze={handleSnoozeTask}
+                onEdit={(item) => {
+                  setEditingItem(item);
+                  setModalOpen(true);
+                }}
+                onDelete={handleDeleteTask}
+                onAddNew={() => {
+                  setEditingItem(null);
+                  setModalOpen(true);
+                }}
+                onReschedule={handleRescheduleRemaining}
+                onRegenerate={handleRegenerateToday}
+              />
+            </>
+          )}
+
+          {activeTab === 'sleep' && (
+            <SleepPanel
+              records={sleepRecords}
+              aiConfig={aiConfig}
+              isGenerating={isGenerating}
+              onSaveSleepAndGenerate={handleSaveSleepAndGenerate}
+              onGoSettings={() => setActiveTab('settings')}
+            />
+          )}
+
+          {activeTab === 'habits' && (
+            <HabitsPanel habits={habits} onChangeHabits={handleHabitsChange} />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsPanel
+              aiConfig={aiConfig}
+              notifPrefs={notifPrefs}
+              onChangeAIConfig={handleAIConfigChange}
+              onChangeNotifPrefs={handleNotifPrefsChange}
+              onDataImported={handleReloadAll}
+            />
+          )}
+        </main>
+
+        {/* Bottom Navigation Bar */}
+        <nav className="pb-safe fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200/80 bg-white/95 backdrop-blur-md">
+          <div className="mx-auto grid max-w-md grid-cols-4 px-2 pt-2">
+            {(
+              [
+                { id: 'today', label: '今日', icon: CalendarClock, badge: overdueBadge },
+                { id: 'sleep', label: '手环睡眠', icon: MoonStar, badge: 0 },
+                { id: 'habits', label: '日常习惯', icon: ListChecks, badge: 0 },
+                { id: 'settings', label: 'AI与设置', icon: Settings, badge: 0 },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`relative flex flex-col items-center gap-0.5 rounded-2xl py-1.5 transition ${
+                    active ? 'text-blue-600' : 'text-slate-400 hover:text-slate-600'
+                  }`}
+                >
+                  <div className="relative">
+                    <Icon className={`h-5 w-5 ${active ? 'stroke-[2.4]' : 'stroke-[1.9]'}`} />
+                    {tab.badge > 0 && (
+                      <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold text-white">
+                        {tab.badge}
+                      </span>
+                    )}
+                  </div>
+                  <span className={`text-[10px] ${active ? 'font-bold' : 'font-medium'}`}>
+                    {tab.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+
+        <TaskEditModal
+          open={modalOpen}
+          editingItem={editingItem}
+          defaultStartTime={minutesToTime(Math.min(22 * 60, Math.round((nowMinutes + 15) / 5) * 5))}
+          onClose={() => setModalOpen(false)}
+          onSave={handleSaveTaskModal}
+        />
+      </div>
+    </div>
+  );
+}
+
+export default App;
