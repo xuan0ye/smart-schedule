@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BellRing, CalendarClock, MoonStar, Palette, User, X } from 'lucide-react';
 import { NowFocusCard } from './components/NowFocusCard';
 import { OnboardingFlow } from './components/OnboardingFlow';
@@ -7,8 +7,10 @@ import { SleepPanel } from './components/SleepPanel';
 import { TaskEditModal } from './components/TaskEditModal';
 import { ThemeSheet } from './components/ThemeSheet';
 import { TimelineView } from './components/TimelineView';
+import { WellnessCard } from './components/WellnessCard';
+import { parseVoiceCommand, type VoiceTask } from './lib/voiceInput';
 import { WeatherSheet } from './components/WeatherSheet';
-import { generateScheduleWithAI, rescheduleWithAI } from './lib/aiService';
+import { rescheduleWithAI } from './lib/aiService';
 import { generateCircadianPlan, rescheduleRemainingCircadian } from './lib/circadian';
 import {
   fetchWidgetStatus,
@@ -21,6 +23,11 @@ import {
 } from './lib/notifications';
 import {
   buildHabitsFromSurvey,
+  getOrCreateDailyWellness,
+  loadWellnessPrefs,
+  loadWellnessLogs,
+  saveWellnessPrefs,
+  saveWellnessLogs,
   loadAIConfig,
   loadDayPlans,
   loadHabits,
@@ -70,6 +77,8 @@ import {
 } from './lib/weather';
 import type {
   AIConfig,
+  DailyWellnessLog,
+  WellnessPrefs,
   DayPlan,
   HabitTemplate,
   NotificationPrefs,
@@ -79,6 +88,7 @@ import type {
 } from './types/schedule';
 
 type ActiveTab = 'today' | 'sleep' | 'profile';
+type Toast = { kind: 'info' | 'warn'; text: string; undo?: () => void };
 
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('today');
@@ -125,12 +135,25 @@ export function App() {
     return stored;
   });
 
-  const [isGenerating, setIsGenerating] = useState(false);
+  const plansRef = useRef(dayPlans);
+  const rescheduleInFlight = useRef(false);
+  const commitPlans = useCallback((update: (plans: Record<string, DayPlan>) => Record<string, DayPlan>) => {
+    const previous = plansRef.current;
+    const next = update(previous);
+    if (next === previous) return;
+    plansRef.current = next;
+    saveDayPlans(next);
+    setDayPlans(next);
+  }, []);
+  const [wellnessPrefs, setWellnessPrefs] = useState(loadWellnessPrefs);
+  const [wellnessLogs, setWellnessLogs] = useState(loadWellnessLogs);
   const [isRescheduling, setIsRescheduling] = useState(false);
-  const [toast, setToast] = useState<{ kind: 'info' | 'warn'; text: string } | null>(null);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const [undoToast, setUndoToast] = useState<Toast | null>(null);
   const [inAppAlert, setInAppAlert] = useState<InAppAlert | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [voiceDraft, setVoiceDraft] = useState<VoiceTask | null>(null);
   const [editingItem, setEditingItem] = useState<ScheduleItem | null>(null);
 
   const todayPlan = dayPlans[today];
@@ -144,8 +167,13 @@ export function App() {
     localWeather?.city ?? customCity?.name,
   ].filter(Boolean).join(' ');
 
-  const showToast = useCallback((text: string, kind: 'info' | 'warn' = 'info') => {
-    setToast({ kind, text });
+  const showToast = useCallback((text: string, kind: 'info' | 'warn' = 'info', undo?: () => void) => {
+    if (undo) {
+      setToast(null);
+      setUndoToast({ kind, text, undo });
+    } else {
+      setToast({ kind, text });
+    }
   }, []);
 
   useEffect(() => {
@@ -153,6 +181,12 @@ export function App() {
     const t = window.setTimeout(() => setToast(null), 4800);
     return () => window.clearTimeout(t);
   }, [toast]);
+
+  useEffect(() => {
+    if (!undoToast) return;
+    const timer = window.setTimeout(() => setUndoToast(null), 7000);
+    return () => window.clearTimeout(timer);
+  }, [undoToast]);
 
   useEffect(() => {
     const active = applyThemeToDocument(themePref);
@@ -181,8 +215,8 @@ export function App() {
   const handleChangeWallpaper = (next: WallpaperConfig, suggestDark?: boolean) => {
     const saved = saveWallpaperConfig(next);
     if (!saved) {
-      showToast('图片太大未能保存，请换一张小一点的图片', 'warn');
-      return;
+      showToast('壁纸未能保存，请检查设备存储空间', 'warn');
+      return false;
     }
     setWallpaper(next);
     if (suggestDark !== undefined) {
@@ -191,17 +225,18 @@ export function App() {
       if (suggestDark && !currentMeta?.isDark) {
         handleSelectTheme('ocean');
         showToast('已应用暗色壁纸并自动切到深色液态玻璃，文字更清晰！');
-        return;
+        return true;
       }
       if (!suggestDark && currentMeta?.isDark) {
         handleSelectTheme('paper');
         showToast('已应用浅色壁纸并自动切到浅色液态玻璃！');
-        return;
+        return true;
       }
     }
     const active = resolveActiveTheme(themePref);
     const meta = THEMES.find((t) => t.id === active);
     applyWallpaperToDocument(next, Boolean(meta?.isDark));
+    return true;
   };
 
   const handleClearWallpaper = () => {
@@ -289,7 +324,7 @@ export function App() {
     setWidgetCount(status.widgetCount);
     if (status.completedIds.length > 0) {
       const doneSet = new Set(status.completedIds);
-      setDayPlans((prev) => {
+      commitPlans((prev) => {
         const current = prev[today];
         if (!current) return prev;
         let changed = false;
@@ -305,11 +340,10 @@ export function App() {
           ...prev,
           [today]: { ...current, updatedAt: new Date().toISOString(), items: nextItems },
         };
-        saveDayPlans(nextMap);
         return nextMap;
       });
     }
-  }, [today]);
+  }, [today, commitPlans]);
 
   useEffect(() => {
     void pullWidgetCompletions();
@@ -347,20 +381,21 @@ export function App() {
 
   const updateTodayPlan = useCallback(
     (updater: (prev: DayPlan) => DayPlan) => {
-      setDayPlans((prev) => {
+      commitPlans((prev) => {
         const current = prev[today];
         if (!current) return prev;
         const nextPlan = updater(current);
         const nextMap = { ...prev, [today]: nextPlan };
-        saveDayPlans(nextMap);
         return nextMap;
       });
     },
-    [today]
+    [today, commitPlans]
   );
 
   const handleCompleteOnboarding = (prefs: SurveyPreferences) => {
+    const firstSetup = !surveyPrefs?.completed;
     saveSurveyPrefs(prefs);
+    changeWellnessPrefs({ ...wellnessPrefs, enabled: prefs.selectedHabitIds.includes('wellness') });
     setSurveyPrefs(prefs);
 
     const nextHabits = buildHabitsFromSurvey(prefs);
@@ -376,23 +411,23 @@ export function App() {
     setAIConfig(nextConfig);
     saveAIConfig(nextConfig);
 
-    const generated = generateCircadianPlan({
-      date: today,
-      sleepRecord: sleepRecords[0],
-      recentRecords: sleepRecords,
-      habits: nextHabits,
-      aiConfig: nextConfig,
-    });
-    const nextMap = { ...dayPlans, [today]: generated };
-    setDayPlans(nextMap);
-    saveDayPlans(nextMap);
-
+    if (firstSetup) {
+      const generated = generateCircadianPlan({
+        date: today,
+        sleepRecord: sleepRecords[0],
+        recentRecords: sleepRecords,
+        habits: nextHabits,
+        aiConfig: nextConfig,
+      });
+      commitPlans((plans) => ({ ...plans, [today]: generated }));
+    }
     setShowOnboarding(false);
     setActiveTab('today');
-    showToast('已按你的偏好生成今日计划，随时可微调！');
+    showToast(firstSetup ? '已按你的偏好生成今日计划' : '已更新日常偏好');
   };
 
   const handleSkipOnboarding = () => {
+    if (!surveyPrefs?.completed) changeWellnessPrefs({ ...wellnessPrefs, enabled: false });
     const fallback: SurveyPreferences = surveyPrefs || {
       completed: true,
       role: 'researcher',
@@ -405,134 +440,128 @@ export function App() {
     setShowOnboarding(false);
   };
 
-  const handleSaveSleepAndGenerate = async (
-    record: SleepRecord,
-    extraNote: string,
-    useAI: boolean
-  ) => {
-    const nextRecords = [record, ...sleepRecords.filter((r) => r.date !== record.date)];
-    setSleepRecords(nextRecords);
-    saveSleepRecords(nextRecords);
+  const createPlan = (date: string) => generateCircadianPlan({
+    date,
+    sleepRecord: sleepRecords.find((record) => record.date <= date),
+    recentRecords: sleepRecords.filter((record) => record.date <= date),
+    habits,
+    aiConfig,
+  });
 
-    const fixedItems = todayPlan?.items.filter((i) => i.isFixed) || [];
-    setIsGenerating(true);
+  useEffect(() => {
+    if (todayPlan) return;
+    commitPlans((plans) => plans[today] ? plans : { ...plans, [today]: createPlan(today) });
+  }, [today, todayPlan, sleepRecords, habits, aiConfig, commitPlans]);
 
-    try {
-      let generated: DayPlan;
-      if (useAI && aiConfig.apiKey.trim()) {
-        generated = await generateScheduleWithAI({
-          date: today,
-          sleepRecord: record,
-          recentRecords: nextRecords,
-          habits,
-          aiConfig,
-          fixedItems,
-          extraNote,
-        });
-        showToast('已根据睡眠记录由 AI 更新今日日程！');
-      } else {
-        generated = generateCircadianPlan({
-          date: today,
-          sleepRecord: record,
-          recentRecords: nextRecords,
-          habits,
-          aiConfig,
-          fixedItems,
-          extraNote,
-        });
-        showToast('已按昼夜节律更新今日日程！');
-      }
+  const changeWellnessPrefs = (prefs: WellnessPrefs) => {
+    saveWellnessPrefs(prefs);
+    setWellnessPrefs(prefs);
+  };
 
-      const nextMap = { ...dayPlans, [today]: generated };
-      setDayPlans(nextMap);
-      saveDayPlans(nextMap);
-      setActiveTab('today');
-    } catch (err) {
-      const fallback = generateCircadianPlan({
-        date: today,
-        sleepRecord: record,
-        recentRecords: nextRecords,
-        habits,
-        aiConfig,
-        fixedItems,
-        extraNote,
-      });
-      const nextMap = { ...dayPlans, [today]: fallback };
-      setDayPlans(nextMap);
-      saveDayPlans(nextMap);
-      setActiveTab('today');
-      showToast(
-        `AI 接口暂不可用（${err instanceof Error ? err.message : '网络错误'}），已自动切换内置节律排程。`,
-        'warn'
-      );
-    } finally {
-      setIsGenerating(false);
+  const updateWellness = (update: (log: DailyWellnessLog) => DailyWellnessLog) => {
+    setWellnessLogs((logs) => {
+      const next = { ...logs, [today]: update(getOrCreateDailyWellness(logs, wellnessPrefs, today)) };
+      saveWellnessLogs(next);
+      return next;
+    });
+  };
+
+  const changeWater = (deltaMl: number) => {
+    updateWellness((log) => ({ ...log, waterMl: Math.max(0, log.waterMl + deltaMl) }));
+  };
+
+  const handleVoiceTranscript = (text: string) => {
+    const command = parseVoiceCommand(text, timeToMinutes(getCurrentTimeStr()));
+    if (command.kind === 'water') {
+      changeWater(command.ml);
+      showToast(`已记录饮水 +${command.ml} ml`);
+      return;
     }
+    setVoiceDraft(command);
+    setEditingItem(null);
+    setModalOpen(true);
   };
 
-  const handleRegenerateToday = async () => {
-    const latestSleep = sleepRecords.find((r) => r.date === today) || sleepRecords[0];
-    await handleSaveSleepAndGenerate(
-      latestSleep || {
-        id: 'quick_today',
-        date: today,
-        bedTime: '23:30',
-        wakeTime: '07:25',
-        durationMinutes: 475,
-        qualityScore: 82,
-        feeling: 4,
-        source: 'manual',
-        createdAt: new Date().toISOString(),
-      },
-      '',
-      hasAIKey
-    );
-  };
+  const handleRescheduleRemaining = async (sleepSaved = false, userContext?: string) => {
+    const before = plansRef.current[today];
+    const prefix = sleepSaved ? '睡眠记录已保存。' : '';
+    if (!before || rescheduleInFlight.current) {
+      if (sleepSaved) showToast(prefix);
+      return;
+    }
 
-  const handleRescheduleRemaining = async () => {
-    if (!todayPlan) return;
+    rescheduleInFlight.current = true;
     setIsRescheduling(true);
     try {
+      let next = before;
       if (hasAIKey) {
         try {
-          const nextPlan = await rescheduleWithAI({
-            plan: todayPlan,
-            nowTime: nowTimeStr,
-            aiConfig,
-          });
-          const nextMap = { ...dayPlans, [today]: nextPlan };
-          setDayPlans(nextMap);
-          saveDayPlans(nextMap);
-          setInAppAlert(null);
-          showToast('AI 已重新平衡今天剩余安排！');
-          return;
-        } catch (err) {
-          showToast(
-            `AI 重排失败（${err instanceof Error ? err.message : '接口异常'}），已自动用内置节律重排。`,
-            'warn'
-          );
+          next = await rescheduleWithAI({ plan: before, nowTime: nowTimeStr, aiConfig, userContext });
+        } catch {
+          // A failed or invalid AI suggestion falls back to the built-in scheduler.
         }
       }
-
-      const { plan: nextPlan, movedCount, droppedCaffeineTitles } = rescheduleRemainingCircadian(
-        todayPlan,
-        nowMinutes
-      );
-      const nextMap = { ...dayPlans, [today]: nextPlan };
-      setDayPlans(nextMap);
-      saveDayPlans(nextMap);
-      setInAppAlert(null);
-
-      if (droppedCaffeineTitles.length > 0) {
-        showToast(
-          `已顺延 ${movedCount} 项；为防影响今晚睡眠已自动跳过 ${droppedCaffeineTitles.join('、')}。`
-        );
-      } else {
-        showToast(movedCount > 0 ? `已顺延重排 ${movedCount} 项剩余任务！` : '当前剩余时间安排已很合理。');
+      if (getTodayDateStr() !== today || plansRef.current[today] !== before) {
+        showToast(`${prefix}日程已变化，可再次顺延。`);
+        return;
       }
+      if (next === before) next = rescheduleRemainingCircadian(before, nowMinutes).plan;
+      if (next === before) {
+        showToast(`${prefix}暂无可顺延的未完成任务。`);
+        return;
+      }
+
+      const originalItems = new Map(before.items.map((item) => [item.id, item]));
+      const movedItems = new Map(next.items.filter((item) => originalItems.get(item.id) !== item).map((item) => [item.id, item]));
+      commitPlans((plans) => ({ ...plans, [today]: next }));
+      setInAppAlert(null);
+      showToast(`${prefix}已顺延 ${movedItems.size} 项未完成任务`, 'info', () => {
+        commitPlans((plans) => {
+          const current = plans[today];
+          if (!current) return plans;
+          if (current === next) return { ...plans, [today]: before };
+          const items = current.items.map((item) => movedItems.get(item.id) === item ? originalItems.get(item.id)! : item);
+          if (items.every((item, index) => item === current.items[index])) return plans;
+          items.sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
+          return { ...plans, [today]: { ...current, items, updatedAt: new Date().toISOString() } };
+        });
+        showToast('已撤销顺延');
+      });
     } finally {
+      rescheduleInFlight.current = false;
       setIsRescheduling(false);
     }
+  };
+
+  const handleSaveSleep = (record: SleepRecord, reschedule: boolean) => {
+    setSleepRecords((records) => {
+      const next = [record, ...records.filter((r) => r.date !== record.date)]
+        .sort((a, b) => b.date.localeCompare(a.date));
+      saveSleepRecords(next);
+      return next;
+    });
+    if (reschedule && record.date === today) {
+      void handleRescheduleRemaining(true, record.note);
+    } else {
+      showToast(`已保存 ${record.date} 的睡眠记录`);
+    }
+  };
+
+  const handleDeleteSleep = (date: string) => {
+    setSleepRecords((records) => {
+      const next = records.filter((record) => record.date !== date);
+      saveSleepRecords(next);
+      return next;
+    });
+    showToast('睡眠记录已删除');
+  };
+
+  const handleResetToday = () => {
+    setUndoToast(null);
+    const reset = createPlan(today);
+    commitPlans((plans) => ({ ...plans, [today]: reset }));
+    setInAppAlert(null);
+    showToast('已按当前习惯重置今日安排');
   };
 
   const handleToggleDone = (id: string) => {
@@ -607,20 +636,15 @@ export function App() {
     }));
   };
 
-  const handleSaveTaskModal = (saved: ScheduleItem) => {
-    updateTodayPlan((prev) => {
-      const exists = prev.items.some((i) => i.id === saved.id);
-      const nextItems = exists
-        ? prev.items.map((i) => (i.id === saved.id ? saved : i))
-        : [...prev.items, saved];
-      nextItems.sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
-      return {
-        ...prev,
-        updatedAt: new Date().toISOString(),
-        items: nextItems,
-      };
+  const handleSaveTaskModal = (saved: ScheduleItem, date: string) => {
+    commitPlans((plans) => {
+      const plan = plans[date] ?? createPlan(date);
+      const exists = plan.items.some((item) => item.id === saved.id);
+      const items = exists ? plan.items.map((item) => item.id === saved.id ? saved : item) : [...plan.items, saved];
+      items.sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
+      return { ...plans, [date]: { ...plan, updatedAt: new Date().toISOString(), items } };
     });
-    showToast(editingItem ? '已更新事项' : '已加入今日时间表');
+    showToast(editingItem ? '已更新事项' : date === today ? '已加入今日时间表' : `已加入 ${date} 的日程`);
   };
 
   const handleHabitsChange = (next: HabitTemplate[]) => {
@@ -639,9 +663,12 @@ export function App() {
   };
 
   const handleReloadAll = () => {
+    setUndoToast(null);
     setSleepRecords(loadSleepRecords());
     setHabits(loadHabits());
-    setDayPlans(loadDayPlans());
+    commitPlans(() => loadDayPlans());
+    setWellnessPrefs(loadWellnessPrefs());
+    setWellnessLogs(loadWellnessLogs());
     setAIConfig(loadAIConfig());
     setNotifPrefs(loadNotifPrefs());
     const nextSurvey = loadSurveyPrefs();
@@ -652,16 +679,6 @@ export function App() {
     applyThemeToDocument(nextTheme);
     showToast('已同步恢复所有数据、AI 配置与主题');
   };
-
-  if (showOnboarding) {
-    return (
-      <OnboardingFlow
-        initial={surveyPrefs}
-        onComplete={handleCompleteOnboarding}
-        onSkip={handleSkipOnboarding}
-      />
-    );
-  }
 
   const overdueBadge =
     todayPlan?.items.filter(
@@ -675,7 +692,7 @@ export function App() {
     <div className="app-ambient-shell relative min-h-screen overflow-x-hidden">
       {/* Custom Uploaded Wallpaper Layer + Adaptive Readability Veil */}
       {wallpaper.dataUrl && (
-        <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
+        <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
           <img
             src={wallpaper.dataUrl}
             alt=""
@@ -696,247 +713,278 @@ export function App() {
         </div>
       )}
 
-      <div className="mx-auto flex min-h-screen max-w-md flex-col">
-        {/* Liquid Glass Top Header */}
-        <header
-          className="pt-safe sticky top-0 z-30 border-b border-[var(--border)] px-4 py-3 backdrop-blur-2xl"
-          style={{
-            backgroundColor: 'var(--surface-glass)',
-            boxShadow: 'inset 0 -1px 0 var(--border)',
-          }}
-        >
-          <div className="flex items-center justify-between">
-            <div>
-              <h1 className="text-base font-bold tracking-tight text-[var(--text)]">朝夕智排</h1>
-              <p className="text-[11px] font-medium text-[var(--text-muted)]">{formatChineseDate(today)}</p>
-            </div>
-            <div className="flex items-center gap-2">
-              {activeTab === 'today' && (
-                <button
-                  onClick={() => setActiveTab('sleep')}
-                  className="liquid-btn inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold"
-                >
-                  <MoonStar className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-                  {sleepRecords.some((r) => r.date === today) ? '更新睡眠' : '记睡眠'}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setThemeSheetOpen(true)}
-                className="liquid-btn inline-flex h-8.5 w-8.5 items-center justify-center rounded-full text-[var(--text)]"
-                title="主题与壁纸"
-                aria-label="主题与壁纸"
-              >
-                <Palette className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-        </header>
-
-        {/* In-App Alert Banner */}
-        {inAppAlert && (
-          <div className="liquid-btn-primary mx-4 mt-3 rounded-[24px] p-3.5">
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-start gap-2">
-                <BellRing className="mt-0.5 h-4 w-4 shrink-0" />
+      <div className="relative z-10 mx-auto flex min-h-screen max-w-md flex-col">
+        {showOnboarding ? (
+          <OnboardingFlow initial={surveyPrefs} onComplete={handleCompleteOnboarding} onSkip={handleSkipOnboarding} />
+        ) : (
+          <>
+            {/* Liquid Glass Top Header */}
+            <header
+              className="pt-safe sticky top-0 z-30 border-b border-[var(--border)] px-4 py-3 backdrop-blur-2xl"
+              style={{
+                backgroundColor: 'var(--surface-glass)',
+                boxShadow: 'inset 0 -1px 0 var(--border)',
+              }}
+            >
+              <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-xs font-bold">{inAppAlert.title}</p>
-                  <p className="mt-0.5 text-[11px] opacity-90">{inAppAlert.body}</p>
+                  <h1 className="text-base font-bold tracking-tight text-[var(--text)]">朝夕智排</h1>
+                  <p className="text-[11px] font-medium text-[var(--text-muted)]">{formatChineseDate(today)}</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {activeTab === 'today' && (
+                    <button
+                      onClick={() => setActiveTab('sleep')}
+                      className="liquid-btn inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold"
+                    >
+                      <MoonStar className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                      {sleepRecords.some((r) => r.date === today) ? '更新睡眠' : '记睡眠'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setThemeSheetOpen(true)}
+                    className="liquid-btn inline-flex h-8.5 w-8.5 items-center justify-center rounded-full text-[var(--text)]"
+                    title="主题与壁纸"
+                    aria-label="主题与壁纸"
+                  >
+                    <Palette className="h-4 w-4" />
+                  </button>
                 </div>
               </div>
-              <button onClick={() => setInAppAlert(null)} className="opacity-75 hover:opacity-100">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="mt-2.5 flex gap-2">
-              <button
-                onClick={() => handleToggleDone(inAppAlert.taskId)}
-                className="liquid-btn rounded-full px-3.5 py-1.5 text-xs font-bold"
-              >
-                打卡完成
-              </button>
-              <button
-                onClick={handleRescheduleRemaining}
-                className="rounded-full border border-current/35 px-3.5 py-1.5 text-xs font-semibold"
-              >
-                重排剩余
-              </button>
-            </div>
-          </div>
-        )}
+            </header>
 
-        {/* Toast */}
-        {toast && (
-          <div className="fixed left-1/2 top-16 z-40 w-[calc(100%-2rem)] max-w-sm -translate-x-1/2">
-            <div
-              className="rounded-full border px-4 py-2.5 text-center text-xs font-semibold shadow-lg backdrop-blur-2xl"
-              style={
-                toast.kind === 'warn'
-                  ? {
-                      backgroundColor: 'var(--warn-bg)',
-                      borderColor: 'var(--warn-border)',
-                      color: 'var(--warn-text)',
-                    }
-                  : {
-                      backgroundColor: 'var(--accent)',
-                      borderColor: 'rgba(255,255,255,0.28)',
-                      color: 'var(--accent-fg)',
-                    }
-              }
-            >
-              {toast.text}
-            </div>
-          </div>
-        )}
+            {/* In-App Alert Banner */}
+            {inAppAlert && (
+              <div className="liquid-btn-primary mx-4 mt-3 rounded-[24px] p-3.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <BellRing className="mt-0.5 h-4 w-4 shrink-0" />
+                    <div>
+                      <p className="text-xs font-bold">{inAppAlert.title}</p>
+                      <p className="mt-0.5 text-[11px] opacity-90">{inAppAlert.body}</p>
+                    </div>
+                  </div>
+                  <button onClick={() => setInAppAlert(null)} className="opacity-75 hover:opacity-100">
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="mt-2.5 flex gap-2">
+                  <button
+                    onClick={() => handleToggleDone(inAppAlert.taskId)}
+                    className="liquid-btn rounded-full px-3.5 py-1.5 text-xs font-bold"
+                  >
+                    打卡完成
+                  </button>
+                  <button
+                    onClick={() => void handleRescheduleRemaining()}
+                    disabled={isRescheduling}
+                    className="rounded-full border border-current/35 px-3.5 py-1.5 text-xs font-semibold"
+                  >
+                    顺延未完成
+                  </button>
+                </div>
+              </div>
+            )}
 
-        {/* Main Content */}
-        <main className="flex-1 space-y-4 px-4 pb-32 pt-4">
-          {activeTab === 'today' && (
-            <>
-              <NowFocusCard
-                plan={todayPlan}
-                nowMinutes={nowMinutes}
-                nowTimeStr={nowTimeStr}
-                weatherScene={weatherDisplay.scene}
-                weatherBadgeText={weatherBadgeText}
-                onOpenWeatherSheet={() => setWeatherSheetOpen(true)}
-                isRescheduling={isRescheduling}
-                onComplete={handleToggleDone}
-                onStart={handleStartTask}
-                onSnooze={handleSnoozeTask}
-                onReschedule={handleRescheduleRemaining}
-                onGoSleepTab={() => setActiveTab('sleep')}
-              />
-              <TimelineView
-                plan={todayPlan}
-                nowMinutes={nowMinutes}
-                hasAIKey={hasAIKey}
-                isGenerating={isGenerating}
-                isRescheduling={isRescheduling}
-                onToggleDone={handleToggleDone}
-                onStart={handleStartTask}
-                onSkip={handleSkipTask}
-                onSnooze={handleSnoozeTask}
-                onEdit={(item) => {
-                  setEditingItem(item);
-                  setModalOpen(true);
-                }}
-                onDelete={handleDeleteTask}
-                onAddNew={() => {
-                  setEditingItem(null);
-                  setModalOpen(true);
-                }}
-                onReschedule={handleRescheduleRemaining}
-                onRegenerate={handleRegenerateToday}
-              />
-            </>
-          )}
-
-          {activeTab === 'sleep' && (
-            <SleepPanel
-              records={sleepRecords}
-              aiConfig={aiConfig}
-              isGenerating={isGenerating}
-              onSaveSleepAndGenerate={handleSaveSleepAndGenerate}
-              onGoSettings={() => setActiveTab('profile')}
-            />
-          )}
-
-          {activeTab === 'profile' && (
-            <ProfilePanel
-              habits={habits}
-              aiConfig={aiConfig}
-              notifPrefs={notifPrefs}
-              themePref={themePref}
-              wallpaper={wallpaper}
-              widgetCount={widgetCount}
-              onChangeTheme={handleSelectTheme}
-              onOpenWallpaperSheet={() => setThemeSheetOpen(true)}
-              onChangeHabits={handleHabitsChange}
-              onChangeAIConfig={handleAIConfigChange}
-              onChangeNotifPrefs={handleNotifPrefsChange}
-              onDataImported={handleReloadAll}
-              onRestartSurvey={() => setShowOnboarding(true)}
-              onWidgetPinned={() => {
-                window.setTimeout(() => void pullWidgetCompletions(), 1500);
-              }}
-            />
-          )}
-        </main>
-
-        {/* iOS 26 / HyperOS 3 Floating Liquid Glass Capsule Bottom Navigation */}
-        <div className="pb-safe pointer-events-none fixed bottom-2.5 left-0 right-0 z-30 flex justify-center px-5">
-          <nav className="liquid-bar pointer-events-auto grid w-full max-w-[340px] grid-cols-3 gap-1 rounded-[28px] p-1.5">
-            {(
-              [
-                { id: 'today', label: '今日', icon: CalendarClock, badge: overdueBadge },
-                { id: 'sleep', label: '睡眠', icon: MoonStar, badge: 0 },
-                { id: 'profile', label: '我的', icon: User, badge: 0 },
-              ] as const
-            ).map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`relative flex flex-col items-center justify-center gap-0.5 rounded-[22px] py-2 ${
-                    active ? 'liquid-btn-soft' : 'text-[var(--text-muted)]'
-                  }`}
-                >
-                  <div className="relative">
-                    <Icon className={`h-4.5 w-4.5 ${active ? 'stroke-[2.4]' : 'stroke-[1.9]'}`} />
-                    {tab.badge > 0 && (
-                      <span
-                        className="absolute -right-2.5 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-bold text-white"
-                        style={{ backgroundColor: 'var(--warn-accent)' }}
+            {/* Toast */}
+            {(undoToast || toast) && (
+              <div className="pointer-events-none fixed left-1/2 top-16 z-[60] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 space-y-1.5">
+                {[undoToast, toast].map((entry, index) => entry && (
+                  <div
+                    key={index}
+                    className="pointer-events-auto rounded-full border px-4 py-2.5 text-center text-xs font-semibold shadow-lg backdrop-blur-2xl"
+                    style={entry.kind === 'warn'
+                      ? { backgroundColor: 'var(--warn-bg)', borderColor: 'var(--warn-border)', color: 'var(--warn-text)' }
+                      : { backgroundColor: 'var(--accent)', borderColor: 'var(--border)', color: 'var(--accent-fg)' }}
+                  >
+                    <span role="status">{entry.text}</span>
+                    {entry.undo && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUndoToast(null);
+                          entry.undo?.();
+                        }}
+                        className="ml-2 rounded-full border border-current px-2.5 py-1 font-bold"
                       >
-                        {tab.badge}
-                      </span>
+                        撤销
+                      </button>
                     )}
                   </div>
-                  <span className={`text-[10px] ${active ? 'font-bold' : 'font-medium'}`}>
-                    {tab.label}
-                  </span>
-                </button>
-              );
-            })}
-          </nav>
-        </div>
+                ))}
+              </div>
+            )}
 
-        <TaskEditModal
-          open={modalOpen}
-          editingItem={editingItem}
-          defaultStartTime={minutesToTime(Math.min(22 * 60, Math.round((nowMinutes + 15) / 5) * 5))}
-          onClose={() => setModalOpen(false)}
-          onSave={handleSaveTaskModal}
-        />
+            {/* Main Content */}
+            <main className="flex-1 space-y-4 px-4 pb-32 pt-4">
+              {activeTab === 'today' && (
+                <>
+                  <NowFocusCard
+                    plan={todayPlan}
+                    nowMinutes={nowMinutes}
+                    nowTimeStr={nowTimeStr}
+                    weatherScene={weatherDisplay.scene}
+                    weatherBadgeText={weatherBadgeText}
+                    onOpenWeatherSheet={() => setWeatherSheetOpen(true)}
+                    isRescheduling={isRescheduling}
+                    onComplete={handleToggleDone}
+                    onStart={handleStartTask}
+                    onSnooze={handleSnoozeTask}
+                    onReschedule={() => void handleRescheduleRemaining()}
+                    onGoSleepTab={() => setActiveTab('sleep')}
+                  />
+                  {wellnessPrefs.enabled && (
+                    <WellnessCard
+                      log={getOrCreateDailyWellness(wellnessLogs, wellnessPrefs, today)}
+                      onWaterChange={changeWater}
+                      onToggleCheck={(id) => updateWellness((log) => ({
+                        ...log,
+                        checks: log.checks.map((check) => check.id === id ? { ...check, done: !check.done } : check),
+                      }))}
+                    />
+                  )}
+                  <TimelineView
+                    plan={todayPlan}
+                    nowMinutes={nowMinutes}
+                    isRescheduling={isRescheduling}
+                    onToggleDone={handleToggleDone}
+                    onStart={handleStartTask}
+                    onSkip={handleSkipTask}
+                    onSnooze={handleSnoozeTask}
+                    onEdit={(item) => {
+                      setVoiceDraft(null);
+                      setEditingItem(item);
+                      setModalOpen(true);
+                    }}
+                    onDelete={handleDeleteTask}
+                    onAddNew={() => {
+                      setVoiceDraft(null);
+                      setEditingItem(null);
+                      setModalOpen(true);
+                    }}
+                    onReschedule={() => void handleRescheduleRemaining()}
+                    onVoiceTranscript={handleVoiceTranscript}
+                  />
+                </>
+              )}
 
-        <ThemeSheet
-          open={themeSheetOpen}
-          preference={themePref}
-          wallpaper={wallpaper}
-          onSelectTheme={handleSelectTheme}
-          onChangeWallpaper={handleChangeWallpaper}
-          onClearWallpaper={handleClearWallpaper}
-          onClose={() => setThemeSheetOpen(false)}
-        />
+              {activeTab === 'sleep' && (
+                <SleepPanel
+                  records={sleepRecords}
+                  aiConfig={aiConfig}
+                  today={today}
+                  isRescheduling={isRescheduling}
+                  onSaveSleep={handleSaveSleep}
+                  onDeleteSleep={handleDeleteSleep}
+                  onGoSettings={() => setActiveTab('profile')}
+                />
+              )}
 
-        {weatherSheetOpen && (
-          <WeatherSheet
-            weather={localWeather}
-            weatherLabel={resolveDisplayedScene(localWeather, 'auto').label}
-            prefs={weatherPrefs}
-            loading={weatherLoading}
-            unavailable={weatherUnavailable}
-            onSelectOverride={(override) => {
-              setWeatherPrefs((prefs) => ({ ...prefs, override }));
-              setWeatherSheetOpen(false);
-            }}
-            onSelectCity={selectWeatherCity}
-            onRefresh={() => setWeatherRefreshCount((count) => count + 1)}
-            onClose={() => setWeatherSheetOpen(false)}
-          />
+              {activeTab === 'profile' && (
+                <ProfilePanel
+                  habits={habits}
+                  aiConfig={aiConfig}
+                  notifPrefs={notifPrefs}
+                  themePref={themePref}
+                  wallpaper={wallpaper}
+                  widgetCount={widgetCount}
+                  wellnessPrefs={wellnessPrefs}
+                  onChangeWellnessPrefs={changeWellnessPrefs}
+                  onResetToday={handleResetToday}
+                  onChangeTheme={handleSelectTheme}
+                  onOpenWallpaperSheet={() => setThemeSheetOpen(true)}
+                  onChangeHabits={handleHabitsChange}
+                  onChangeAIConfig={handleAIConfigChange}
+                  onChangeNotifPrefs={handleNotifPrefsChange}
+                  onDataImported={handleReloadAll}
+                  onRestartSurvey={() => setShowOnboarding(true)}
+                  onWidgetPinned={() => {
+                    window.setTimeout(() => void pullWidgetCompletions(), 1500);
+                  }}
+                />
+              )}
+            </main>
+
+            {/* iOS 26 / HyperOS 3 Floating Liquid Glass Capsule Bottom Navigation */}
+            <div className="pb-safe pointer-events-none fixed bottom-2.5 left-0 right-0 z-30 flex justify-center px-5">
+              <nav className="liquid-bar pointer-events-auto grid w-full max-w-[340px] grid-cols-3 gap-1 rounded-[28px] p-1.5">
+                {(
+                  [
+                    { id: 'today', label: '今日', icon: CalendarClock, badge: overdueBadge },
+                    { id: 'sleep', label: '睡眠', icon: MoonStar, badge: 0 },
+                    { id: 'profile', label: '我的', icon: User, badge: 0 },
+                  ] as const
+                ).map((tab) => {
+                  const Icon = tab.icon;
+                  const active = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`relative flex flex-col items-center justify-center gap-0.5 rounded-[22px] py-2 ${
+                        active ? 'liquid-btn-soft' : 'text-[var(--text-muted)]'
+                      }`}
+                    >
+                      <div className="relative">
+                        <Icon className={`h-4.5 w-4.5 ${active ? 'stroke-[2.4]' : 'stroke-[1.9]'}`} />
+                        {tab.badge > 0 && (
+                          <span
+                            className="absolute -right-2.5 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[10px] font-bold text-white"
+                            style={{ backgroundColor: 'var(--warn-accent)' }}
+                          >
+                            {tab.badge}
+                          </span>
+                        )}
+                      </div>
+                      <span className={`text-[10px] ${active ? 'font-bold' : 'font-medium'}`}>
+                        {tab.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
+
+            {modalOpen && (
+              <TaskEditModal
+                editingItem={editingItem}
+                voiceDraft={voiceDraft}
+                today={today}
+                nowMinutes={nowMinutes}
+                defaultStartTime={minutesToTime(Math.min(22 * 60, Math.round((nowMinutes + 15) / 5) * 5))}
+                onClose={() => setModalOpen(false)}
+                onSave={handleSaveTaskModal}
+              />
+            )}
+
+            <ThemeSheet
+              open={themeSheetOpen}
+              preference={themePref}
+              wallpaper={wallpaper}
+              onSelectTheme={handleSelectTheme}
+              onChangeWallpaper={handleChangeWallpaper}
+              onClearWallpaper={handleClearWallpaper}
+              onClose={() => setThemeSheetOpen(false)}
+            />
+
+            {weatherSheetOpen && (
+              <WeatherSheet
+                weather={localWeather}
+                weatherLabel={resolveDisplayedScene(localWeather, 'auto').label}
+                prefs={weatherPrefs}
+                loading={weatherLoading}
+                unavailable={weatherUnavailable}
+                onSelectOverride={(override) => {
+                  setWeatherPrefs((prefs) => ({ ...prefs, override }));
+                  setWeatherSheetOpen(false);
+                }}
+                onSelectCity={selectWeatherCity}
+                onRefresh={() => setWeatherRefreshCount((count) => count + 1)}
+                onClose={() => setWeatherSheetOpen(false)}
+              />
+            )}
+          </>
         )}
       </div>
     </div>

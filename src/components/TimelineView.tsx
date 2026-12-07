@@ -10,10 +10,10 @@ import {
   Play,
   Plus,
   RefreshCw,
-  RotateCcw,
   SkipForward,
   Trash2,
 } from 'lucide-react';
+import { HoldToSpeakButton } from './HoldToSpeakButton';
 import { CATEGORY_META } from '../lib/circadian';
 import { formatDuration, timeToMinutes } from '../lib/time';
 import type { DayPlan, ScheduleItem } from '../types/schedule';
@@ -21,8 +21,6 @@ import type { DayPlan, ScheduleItem } from '../types/schedule';
 interface TimelineViewProps {
   plan?: DayPlan;
   nowMinutes: number;
-  hasAIKey: boolean;
-  isGenerating: boolean;
   isRescheduling: boolean;
   onToggleDone: (id: string) => void;
   onStart: (id: string) => void;
@@ -32,14 +30,12 @@ interface TimelineViewProps {
   onDelete: (id: string) => void;
   onAddNew: () => void;
   onReschedule: () => void;
-  onRegenerate: () => void;
+  onVoiceTranscript: (text: string) => void;
 }
 
 export function TimelineView({
   plan,
   nowMinutes,
-  hasAIKey,
-  isGenerating,
   isRescheduling,
   onToggleDone,
   onStart,
@@ -49,24 +45,19 @@ export function TimelineView({
   onDelete,
   onAddNew,
   onReschedule,
-  onRegenerate,
+  onVoiceTranscript,
 }: TimelineViewProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showSummary, setShowSummary] = useState(false);
 
   if (!plan) return null;
 
-  const pendingOrActive = plan.items.filter(
-    (i) => i.status === 'pending' || i.status === 'in_progress'
-  );
-  const overdueCount = pendingOrActive.filter(
-    (i) => timeToMinutes(i.endTime) <= nowMinutes
-  ).length;
+  const canReschedule = plan.items.some((item) => item.status === 'pending' && !item.isFixed);
 
   return (
     <div className="space-y-3">
       {/* Liquid Glass Schedule Toolbar */}
-      <div className="flex items-center justify-between gap-2 px-0.5 pt-1">
+      <div className="flex items-center flex-wrap justify-between gap-2 px-0.5 pt-1">
         <button
           type="button"
           onClick={() => setShowSummary((v) => !v)}
@@ -78,18 +69,15 @@ export function TimelineView({
           </span>
         </button>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <HoldToSpeakButton onTranscript={onVoiceTranscript} />
           <button
             onClick={onReschedule}
-            disabled={isRescheduling || pendingOrActive.length === 0}
+            disabled={isRescheduling || !canReschedule}
             className="liquid-btn inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold disabled:opacity-45"
           >
             <RefreshCw className={`h-3 w-3 ${isRescheduling ? 'animate-spin' : ''}`} />
-            {isRescheduling
-              ? '重排中'
-              : overdueCount > 0
-                ? `重排(${overdueCount})`
-                : `${hasAIKey ? 'AI ' : ''}重排`}
+            {isRescheduling ? '顺延中' : '顺延未完成'}
           </button>
           <button
             onClick={onAddNew}
@@ -97,15 +85,6 @@ export function TimelineView({
           >
             <Plus className="h-3 w-3" />
             加一项
-          </button>
-          <button
-            onClick={onRegenerate}
-            disabled={isGenerating}
-            className="liquid-btn inline-flex h-7.5 w-7.5 items-center justify-center rounded-full text-[var(--text-secondary)] disabled:opacity-45"
-            title="重新生成今天日程"
-            aria-label="重新生成今天日程"
-          >
-            <RotateCcw className={`h-3 w-3 ${isGenerating ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>

@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Plus, Trash2 } from 'lucide-react';
 import { CATEGORY_META } from '../lib/circadian';
 import { DEFAULT_HABITS } from '../lib/storage';
 import { uid } from '../lib/time';
+import { InlineConfirm } from './InlineConfirm';
 import type { HabitTemplate, PreferredWindow, TaskCategory } from '../types/schedule';
 
 interface HabitsPanelProps {
@@ -73,14 +74,11 @@ export function HabitsPanel({ habits, onChangeHabits }: HabitsPanelProps) {
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-semibold text-[var(--text-secondary)]">开关或调整单次时长</span>
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => onChangeHabits(DEFAULT_HABITS)}
-            className="liquid-btn flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-muted)]"
-            title="恢复默认"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-          </button>
+          <InlineConfirm
+            label="恢复默认习惯"
+            message="这会替换当前习惯列表，包括自定义习惯。"
+            onConfirm={() => onChangeHabits(DEFAULT_HABITS)}
+          />
           <button
             type="button"
             onClick={() => setShowAdd((v) => !v)}

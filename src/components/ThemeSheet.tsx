@@ -8,7 +8,7 @@ interface ThemeSheetProps {
   preference: ThemePreference;
   wallpaper: WallpaperConfig;
   onSelectTheme: (pref: ThemePreference) => void;
-  onChangeWallpaper: (next: WallpaperConfig, suggestDark?: boolean) => void;
+  onChangeWallpaper: (next: WallpaperConfig, suggestDark?: boolean) => boolean;
   onClearWallpaper: () => void;
   onClose: () => void;
 }
@@ -35,7 +35,7 @@ export function ThemeSheet({
     setErrMsg(null);
     try {
       const processed = await processWallpaperFile(file);
-      onChangeWallpaper(
+      const saved = onChangeWallpaper(
         {
           ...wallpaper,
           dataUrl: processed.dataUrl,
@@ -44,6 +44,7 @@ export function ThemeSheet({
         },
         processed.isDarkWallpaper
       );
+      if (!saved) setErrMsg('无法保存壁纸，请检查设备存储空间后重试');
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : '图片处理失败');
     } finally {

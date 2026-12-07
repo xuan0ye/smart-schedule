@@ -16,6 +16,7 @@ const HABIT_CHOICES = [
   { id: 'study', emoji: '📖', label: '背单词 / 备考', desc: '早晚遗忘曲线' },
   { id: 'exercise', emoji: '🏃', label: '每天轻运动', desc: '慢跑或拉伸放松' },
   { id: 'nap', emoji: '😴', label: '午间短午休', desc: '20 分钟恢复精力' },
+  { id: 'wellness', emoji: '🌿', label: '养生与抗氧化', desc: '每日饮水 / 蔬果护眼' },
   { id: 'hydrate', emoji: '💧', label: '晨起温水补水', desc: '醒来快速清醒' },
   { id: 'winddown', emoji: '🌙', label: '睡前复盘助眠', desc: '提前放下手机' },
 ] as const;

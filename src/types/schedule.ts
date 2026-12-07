@@ -1,6 +1,7 @@
 export type TaskCategory =
   | 'caffeine'
   | 'tea'
+  | 'wellness'
   | 'research'
   | 'study'
   | 'exercise'
@@ -8,6 +9,26 @@ export type TaskCategory =
   | 'rest'
   | 'routine'
   | 'custom';
+
+export interface WellnessCheckItem {
+  id: string;
+  label: string;
+  done: boolean;
+}
+
+export interface DailyWellnessLog {
+  date: string;
+  waterMl: number;
+  waterGoalMl: number;
+  checks: WellnessCheckItem[];
+}
+
+export interface WellnessPrefs {
+  enabled: boolean;
+  waterGoalMl: number;
+  cupSizeMl: number;
+  defaultChecks: Array<{ id: string; label: string }>;
+}
 
 export type TaskStatus = 'pending' | 'in_progress' | 'done' | 'skipped';
 
@@ -28,7 +49,7 @@ export interface SleepRecord {
   bedTime: string; // HH:mm
   wakeTime: string; // HH:mm
   durationMinutes: number;
-  qualityScore: number; // 0-100
+  qualityScore?: number; // 0-100 when recorded
   deepSleepMinutes?: number;
   lightSleepMinutes?: number;
   remSleepMinutes?: number;
@@ -121,10 +142,11 @@ export interface NotificationPrefs {
 }
 
 export interface ParsedSleepResult {
+  date?: string;
   bedTime: string;
   wakeTime: string;
   durationMinutes: number;
-  qualityScore: number;
+  qualityScore?: number;
   deepSleepMinutes?: number;
   lightSleepMinutes?: number;
   remSleepMinutes?: number;

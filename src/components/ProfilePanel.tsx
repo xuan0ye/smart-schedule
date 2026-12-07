@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import {
   Bell,
   Bot,
@@ -16,13 +16,12 @@ import {
   ListChecks,
   Loader2,
   Palette,
-  RotateCcw,
+  type LucideIcon,
   Share2,
   Smartphone,
   Upload,
 } from 'lucide-react';
 import { testAIConnection, testVisionConnection } from '../lib/aiService';
-import { CATEGORY_META } from '../lib/circadian';
 import {
   isNativeAndroid,
   requestPinDesktopWidget,
@@ -38,8 +37,9 @@ import { AI_PROVIDER_PRESETS, exportAllData, importAllData } from '../lib/storag
 import { THEMES, type ThemePreference } from '../lib/themes';
 import type { WallpaperConfig } from '../lib/wallpaper';
 import { computeCaffeineCutoff } from '../lib/time';
-import type { AIConfig, AIProviderPreset, HabitTemplate, NotificationPrefs } from '../types/schedule';
+import type { AIConfig, AIProviderPreset, HabitTemplate, NotificationPrefs, WellnessPrefs } from '../types/schedule';
 import { HabitsPanel } from './HabitsPanel';
+import { InlineConfirm } from './InlineConfirm';
 
 interface ProfilePanelProps {
   habits: HabitTemplate[];
@@ -48,6 +48,9 @@ interface ProfilePanelProps {
   themePref: ThemePreference;
   wallpaper: WallpaperConfig;
   widgetCount: number;
+  wellnessPrefs: WellnessPrefs;
+  onChangeWellnessPrefs: (prefs: WellnessPrefs) => void;
+  onResetToday: () => void;
   onChangeTheme: (pref: ThemePreference) => void;
   onOpenWallpaperSheet: () => void;
   onChangeHabits: (habits: HabitTemplate[]) => void;
@@ -56,6 +59,35 @@ interface ProfilePanelProps {
   onDataImported: () => void;
   onRestartSurvey: () => void;
   onWidgetPinned: () => void;
+}
+
+type ProfileSectionId = 'appearance' | 'widgets' | 'habits' | 'notifications' | 'ai' | 'devices';
+
+function ProfileSection({ title, subtitle, icon: Icon, open, onToggle, children }: {
+  title: string;
+  subtitle: string;
+  icon: LucideIcon;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <section className="liquid-card rounded-[26px] p-4">
+      <button type="button" aria-expanded={open} onClick={onToggle} className="flex w-full items-center justify-between gap-2 text-left">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="liquid-btn-soft flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl">
+            <Icon className="h-4 w-4" />
+          </span>
+          <div>
+            <h2 className="text-sm font-bold text-[var(--text)]">{title}</h2>
+            <p className="text-[11px] text-[var(--text-muted)]">{subtitle}</p>
+          </div>
+        </div>
+        {open ? <ChevronUp className="h-4 w-4 shrink-0" /> : <ChevronDown className="h-4 w-4 shrink-0" />}
+      </button>
+      {open && <div className="mt-3 space-y-2.5 border-t border-[var(--border)] pt-3">{children}</div>}
+    </section>
+  );
 }
 
 const PROVIDERS = Object.keys(AI_PROVIDER_PRESETS) as AIProviderPreset[];
@@ -67,6 +99,9 @@ export function ProfilePanel({
   themePref,
   wallpaper,
   widgetCount,
+  wellnessPrefs,
+  onChangeWellnessPrefs,
+  onResetToday,
   onChangeTheme,
   onOpenWallpaperSheet,
   onChangeHabits,
@@ -76,7 +111,7 @@ export function ProfilePanel({
   onRestartSurvey,
   onWidgetPinned,
 }: ProfilePanelProps) {
-  const [openSection, setOpenSection] = useState<'habits' | 'ai' | 'devices' | null>(null);
+  const [openSection, setOpenSection] = useState<ProfileSectionId | null>(null);
   const [deviceTab, setDeviceTab] = useState<'android' | 'ios' | 'desktop'>('android');
 
   const [showKey, setShowKey] = useState(false);
@@ -93,6 +128,8 @@ export function ProfilePanel({
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [pasteText, setPasteText] = useState('');
+  const [pendingRestore, setPendingRestore] = useState<{ text: string; label: string } | null>(null);
+  const importRequest = useRef(0);
   const importInputRef = useRef<HTMLInputElement>(null);
 
   const enabledHabits = habits.filter((h) => h.enabled);
@@ -102,7 +139,9 @@ export function ProfilePanel({
     aiConfig.caffeineCutoffHoursBeforeBed
   );
 
-  const toggleSection = (key: 'habits' | 'ai' | 'devices') => {
+  const toggleSection = (key: ProfileSectionId) => {
+    importRequest.current += 1;
+    setPendingRestore(null);
     setOpenSection((prev) => (prev === key ? null : key));
   };
 
@@ -225,59 +264,53 @@ export function ProfilePanel({
     setBackupMsg(`已下载备份文件：${filename}`);
   };
 
-  const handlePasteRestore = () => {
-    if (!pasteText.trim()) return;
+  const handleRestore = () => {
+    if (!pendingRestore) return;
     try {
-      importAllData(pasteText);
+      importAllData(pendingRestore.text);
       onDataImported();
       setPasteText('');
       setShowPasteBox(false);
-      setBackupMsg('数据、习惯、AI 配置与主题已全部恢复成功！');
+      setBackupMsg('备份数据已恢复');
     } catch (err) {
       setBackupMsg(err instanceof Error ? `恢复失败：${err.message}` : '备份格式不正确');
+    } finally {
+      setPendingRestore(null);
     }
   };
 
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const request = ++importRequest.current;
+    setPendingRestore(null);
+    setBackupMsg(null);
+    e.target.value = '';
     try {
       const text = await file.text();
-      importAllData(text);
-      onDataImported();
-      setBackupMsg('文件备份恢复成功！');
+      if (request === importRequest.current) setPendingRestore({ text, label: file.name });
     } catch (err) {
-      setBackupMsg(err instanceof Error ? err.message : '导入失败');
-    } finally {
-      if (importInputRef.current) importInputRef.current.value = '';
+      if (request === importRequest.current) setBackupMsg(err instanceof Error ? err.message : '读取备份失败');
     }
   };
 
   return (
     <div className="space-y-3">
-      {/* 0. Quick Theme & Custom Wallpaper Card */}
-      <div className="liquid-card rounded-[26px] p-4">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <div className="liquid-btn-soft flex h-9 w-9 items-center justify-center rounded-2xl">
-              <Palette className="h-4 w-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-bold text-[var(--text)]">外观主题与壁纸</h2>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                {wallpaper.dataUrl ? '已开启自定义相册壁纸 · 液态玻璃模式' : '6 套质感皮肤 + 可上传自定义背景图'}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenWallpaperSheet}
-            className="liquid-btn-primary inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold"
-          >
-            <ImagePlus className="h-3.5 w-3.5" />
-            {wallpaper.dataUrl ? '调壁纸' : '设壁纸'}
-          </button>
-        </div>
+      <ProfileSection
+        title="外观主题与壁纸"
+        subtitle={wallpaper.dataUrl ? '已启用自定义壁纸' : '主题配色与相册壁纸'}
+        icon={Palette}
+        open={openSection === 'appearance'}
+        onToggle={() => toggleSection('appearance')}
+      >
+        <button
+          type="button"
+          onClick={onOpenWallpaperSheet}
+          className="liquid-btn-primary inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold"
+        >
+          <ImagePlus className="h-3.5 w-3.5" />
+          {wallpaper.dataUrl ? '调壁纸' : '设壁纸'}
+        </button>
 
         <div className="mt-3 grid grid-cols-3 gap-2">
           {THEMES.map((t) => {
@@ -322,32 +355,22 @@ export function ProfilePanel({
             );
           })}
         </div>
-      </div>
+      </ProfileSection>
 
-      {/* 0.5 Desktop Widget Creation Card */}
-      <div className="liquid-card rounded-[26px] p-4">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <div className="liquid-btn-soft flex h-9 w-9 items-center justify-center rounded-2xl">
-              <LayoutGrid className="h-4 w-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-bold text-[var(--text)]">桌面提醒小部件</h2>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                {widgetCount > 0
-                  ? `已放桌面 (${widgetCount} 个) · 自动随时间翻转并支持桌面打卡`
-                  : '放桌面实时提醒当前任务、漏做告警，点一下直接打卡'}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={handlePinWidget}
-            className="liquid-btn-primary shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold"
-          >
-            添加到桌面
-          </button>
-        </div>
+      <ProfileSection
+        title="桌面提醒小部件"
+        subtitle={widgetCount > 0 ? `已添加 ${widgetCount} 个` : '桌面查看当前任务和打卡'}
+        icon={LayoutGrid}
+        open={openSection === 'widgets'}
+        onToggle={() => toggleSection('widgets')}
+      >
+        <button
+          type="button"
+          onClick={handlePinWidget}
+          className="liquid-btn-primary shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold"
+        >
+          添加到桌面
+        </button>
 
         {/* Live miniature preview matching current theme */}
         <div className="liquid-hero mt-3 rounded-2xl p-3">
@@ -373,78 +396,46 @@ export function ProfilePanel({
             {widgetMsg}
           </p>
         )}
-      </div>
+      </ProfileSection>
 
-      {/* 1. My Rhythm & Habits Summary */}
-      <div className="liquid-card rounded-[26px] p-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="liquid-btn-soft flex h-9 w-9 items-center justify-center rounded-2xl">
-              <ListChecks className="h-4 w-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-bold text-[var(--text)]">我的日常节奏</h2>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                {enabledHabits.length} 项 · {aiConfig.targetBedTime} 入睡 · 咖啡因截止 {cutoffPreview}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onRestartSurvey}
-            className="liquid-btn inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold"
+      <ProfileSection
+        title="我的日常节奏与养生目标"
+        subtitle={`${enabledHabits.length} 项习惯 · ${aiConfig.targetBedTime} 入睡 · 咖啡因截止 ${cutoffPreview}`}
+        icon={ListChecks}
+        open={openSection === 'habits'}
+        onToggle={() => toggleSection('habits')}
+      >
+        <label className="flex items-center justify-between gap-2 rounded-2xl bg-[var(--surface-2)] px-3 py-2.5 text-xs">
+          显示今日养生卡
+          <input type="checkbox" className="h-4 w-4 accent-[var(--accent)]" checked={wellnessPrefs.enabled}
+            onChange={(e) => onChangeWellnessPrefs({ ...wellnessPrefs, enabled: e.target.checked })} />
+        </label>
+        <label className="flex items-center justify-between gap-2 rounded-2xl bg-[var(--surface-2)] px-3 py-2.5 text-xs">
+          每日饮水目标
+          <select
+            value={wellnessPrefs.waterGoalMl}
+            onChange={(e) => onChangeWellnessPrefs({ ...wellnessPrefs, waterGoalMl: Number(e.target.value) })}
+            className="liquid-btn rounded-full px-2 py-1"
           >
-            <RotateCcw className="h-3 w-3" />
-            重选偏好
-          </button>
+            {[...new Set([1500, 2000, 2500, wellnessPrefs.waterGoalMl])].sort((a, b) => a - b).map((goal) => (
+              <option key={goal} value={goal}>{goal} ml</option>
+            ))}
+          </select>
+        </label>
+        <HabitsPanel habits={habits} onChangeHabits={onChangeHabits} />
+        <div className="flex flex-wrap gap-2 border-t border-[var(--border)] pt-3">
+          <InlineConfirm label="重选偏好" message="重新设置日常偏好和默认习惯？" onConfirm={onRestartSurvey} />
+          <InlineConfirm label="重置今日全部安排" message="将按当前习惯重新生成今日计划，今日手动事项和打卡进度会被替换。" onConfirm={onResetToday} />
         </div>
+      </ProfileSection>
 
-        <div className="mt-3 flex flex-wrap gap-1.5">
-          {enabledHabits.map((h) => (
-            <span
-              key={h.id}
-              className="liquid-chip inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium"
-            >
-              <span>{CATEGORY_META[h.category].emoji}</span>
-              <span>{h.title}</span>
-            </span>
-          ))}
-        </div>
-
-        <button
-          type="button"
-          onClick={() => toggleSection('habits')}
-          className="liquid-btn mt-3 flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-xs font-semibold"
-        >
-          <span>精细调整每日习惯（增删 / 改时长）</span>
-          {openSection === 'habits' ? (
-            <ChevronUp className="h-4 w-4 text-[var(--text-muted)]" />
-          ) : (
-            <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" />
-          )}
-        </button>
-
-        {openSection === 'habits' && (
-          <div className="mt-3 border-t border-[var(--border)] pt-3">
-            <HabitsPanel habits={habits} onChangeHabits={onChangeHabits} />
-          </div>
-        )}
-      </div>
-
-      {/* 2. Calm Notification Controls */}
-      <div className="liquid-card space-y-2.5 rounded-[26px] p-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="liquid-btn-soft flex h-9 w-9 items-center justify-center rounded-2xl">
-              <Bell className="h-4 w-4" />
-            </div>
-            <div>
-              <h3 className="text-sm font-bold text-[var(--text)]">防忘提醒</h3>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                {isNativeAndroid() ? 'Android 原生通知已就绪' : `浏览器提醒 (${getWebNotificationStatus()})`}
-              </p>
-            </div>
-          </div>
+      <ProfileSection
+        title="防忘提醒"
+        subtitle={isNativeAndroid() ? 'Android 原生通知' : `浏览器提醒 (${getWebNotificationStatus()})`}
+        icon={Bell}
+        open={openSection === 'notifications'}
+        onToggle={() => toggleSection('notifications')}
+      >
           <button
             type="button"
             onClick={handleEnableNotifications}
@@ -452,7 +443,6 @@ export function ProfilePanel({
           >
             测试提醒
           </button>
-        </div>
 
         {notifMsg && (
           <p className="rounded-xl bg-[var(--accent-soft)] px-3 py-2 text-xs text-[var(--accent-text)]">
@@ -481,13 +471,14 @@ export function ProfilePanel({
             className="h-4 w-4 accent-[var(--accent)]"
           />
         </label>
-      </div>
+      </ProfileSection>
 
       {/* 3. Collapsible AI Config */}
       <div className="liquid-card rounded-[26px] p-4">
         <button
           type="button"
           onClick={() => toggleSection('ai')}
+          aria-expanded={openSection === 'ai'}
           className="flex w-full items-center justify-between text-left"
         >
           <div className="flex items-center gap-2.5">
@@ -729,6 +720,7 @@ export function ProfilePanel({
         <button
           type="button"
           onClick={() => toggleSection('devices')}
+          aria-expanded={openSection === 'devices'}
           className="flex w-full items-center justify-between text-left"
         >
           <div className="flex items-center gap-2.5">
@@ -826,7 +818,11 @@ export function ProfilePanel({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setShowPasteBox((v) => !v)}
+                  onClick={() => {
+                    importRequest.current += 1;
+                    setPendingRestore(null);
+                    setShowPasteBox((v) => !v);
+                  }}
                   className="liquid-btn inline-flex items-center justify-center gap-1.5 rounded-full py-2 text-xs font-semibold"
                 >
                   <ClipboardPaste className="h-3.5 w-3.5" />
@@ -848,17 +844,37 @@ export function ProfilePanel({
                   <textarea
                     rows={4}
                     value={pasteText}
-                    onChange={(e) => setPasteText(e.target.value)}
+                    onChange={(e) => {
+                      importRequest.current += 1;
+                      setPendingRestore(null);
+                      setPasteText(e.target.value);
+                    }}
                     placeholder="把之前复制的备份文本粘贴到这里..."
                     className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] p-2.5 font-mono text-[11px] text-[var(--text)] outline-none"
                   />
                   <button
                     type="button"
-                    onClick={handlePasteRestore}
+                    disabled={!pasteText.trim()}
+                    onClick={() => {
+                      importRequest.current += 1;
+                      setPendingRestore({ text: pasteText, label: '粘贴的备份' });
+                    }}
                     className="liquid-btn-primary w-full rounded-full py-2 text-xs font-semibold"
                   >
-                    确认恢复全部数据
+                    准备恢复
                   </button>
+                </div>
+              )}
+
+              {pendingRestore && (
+                <div className="space-y-2 rounded-2xl border border-[var(--warn-border)] bg-[var(--warn-bg)] p-3">
+                  <p className="break-words text-xs text-[var(--warn-text)]">
+                    将使用「{pendingRestore.label}」覆盖设备上对应的数据。
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" className="liquid-btn rounded-full px-3 py-1.5 text-xs" onClick={() => setPendingRestore(null)}>取消</button>
+                    <button type="button" className="liquid-btn rounded-full px-3 py-1.5 text-xs font-bold" onClick={handleRestore}>确认恢复全部数据</button>
+                  </div>
                 </div>
               )}
 

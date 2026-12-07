@@ -6,6 +6,16 @@ export function getTodayDateStr(date = new Date()): string {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
+export function dateDaysFrom(date: string, days: number): string {
+  const [year, month, day] = date.split('-').map(Number);
+  return getTodayDateStr(new Date(year, month - 1, day + days));
+}
+
+export function isCalendarDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  return dateDaysFrom(value, 0) === value;
+}
+
 export function getCurrentTimeStr(date = new Date()): string {
   return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
 }

@@ -1,60 +1,63 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Lock, X } from 'lucide-react';
 import { CATEGORY_META } from '../lib/circadian';
-import { minutesToTime, timeToMinutes, uid } from '../lib/time';
+import { dateDaysFrom, minutesToTime, timeToMinutes, uid } from '../lib/time';
+import { parseVoiceCommand, type VoiceTask } from '../lib/voiceInput';
+import { HoldToSpeakButton } from './HoldToSpeakButton';
 import type { ScheduleItem, TaskCategory } from '../types/schedule';
 
 interface TaskEditModalProps {
-  open: boolean;
+  today: string;
+  nowMinutes: number;
+  voiceDraft?: VoiceTask | null;
   editingItem?: ScheduleItem | null;
   defaultStartTime?: string;
   onClose: () => void;
-  onSave: (item: ScheduleItem) => void;
+  onSave: (item: ScheduleItem, date: string) => void;
 }
 
 const CATEGORIES = Object.keys(CATEGORY_META) as TaskCategory[];
 
 export function TaskEditModal({
-  open,
+  today,
+  nowMinutes,
+  voiceDraft,
   editingItem,
   defaultStartTime = '15:00',
   onClose,
   onSave,
 }: TaskEditModalProps) {
-  const [title, setTitle] = useState('');
-  const [category, setCategory] = useState<TaskCategory>('custom');
-  const [startTime, setStartTime] = useState(defaultStartTime);
-  const [durationMinutes, setDurationMinutes] = useState(45);
-  const [priority, setPriority] = useState<1 | 2 | 3>(1);
-  const [isFixed, setIsFixed] = useState(true);
-  const [reason, setReason] = useState('');
+  const [title, setTitle] = useState(editingItem?.title ?? voiceDraft?.title ?? '');
+  const [category, setCategory] = useState<TaskCategory>(editingItem?.category ?? voiceDraft?.category ?? 'custom');
+  const [startTime, setStartTime] = useState(editingItem?.startTime ?? voiceDraft?.startTime ?? defaultStartTime);
+  const [durationMinutes, setDurationMinutes] = useState(editingItem?.durationMinutes ?? voiceDraft?.durationMinutes ?? 45);
+  const [priority, setPriority] = useState<1 | 2 | 3>(editingItem?.priority ?? 1);
+  const [isFixed, setIsFixed] = useState(editingItem ? Boolean(editingItem.isFixed) : true);
+  const [reason, setReason] = useState(editingItem?.reason ?? (voiceDraft ? '' : '手动添加的今日事项'));
+  const [date, setDate] = useState(() => dateDaysFrom(today, voiceDraft?.dayOffset ?? 0));
+  const [voiceMessage, setVoiceMessage] = useState(voiceDraft?.rawText ?? '');
 
-  useEffect(() => {
-    if (!open) return;
-    if (editingItem) {
-      setTitle(editingItem.title);
-      setCategory(editingItem.category);
-      setStartTime(editingItem.startTime);
-      setDurationMinutes(editingItem.durationMinutes);
-      setPriority(editingItem.priority);
-      setIsFixed(Boolean(editingItem.isFixed));
-      setReason(editingItem.reason);
-    } else {
-      setTitle('');
-      setCategory('custom');
-      setStartTime(defaultStartTime);
-      setDurationMinutes(45);
-      setPriority(1);
-      setIsFixed(true);
-      setReason('手动添加的今日事项');
+  const handleTranscript = (text: string) => {
+    const parsed = parseVoiceCommand(text, nowMinutes);
+    if (parsed.kind === 'water') {
+      setVoiceMessage('可在「今日」长按语音按钮记录饮水。');
+      return;
     }
-  }, [open, editingItem, defaultStartTime]);
-
-  if (!open) return null;
+    if (parsed.dayOffset && editingItem) {
+      setVoiceMessage('此事项属于今日。请在「今日」新建未来日期的事项。');
+      return;
+    }
+    setTitle(parsed.title);
+    setStartTime(parsed.startTime);
+    setDurationMinutes(parsed.durationMinutes);
+    setCategory(parsed.category);
+    if (parsed.dayOffset) setDate(dateDaysFrom(today, parsed.dayOffset));
+    setVoiceMessage(parsed.rawText);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
+    if (!title.trim() || !startTime) return;
     const startMin = timeToMinutes(startTime);
     const endTime = minutesToTime(startMin + Math.max(5, durationMinutes));
 
@@ -86,16 +89,16 @@ export function TaskEditModal({
           reminderFollowUpMin: 10,
         };
 
-    onSave(saved);
+    onSave(saved, date);
     onClose();
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-3 backdrop-blur-[2px] sm:items-center">
-      <div className="liquid-card w-full max-w-md rounded-[30px] p-5">
+      <div className="liquid-card max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto rounded-[30px] p-5">
         <div className="flex items-center justify-between">
           <h3 className="text-base font-bold text-[var(--text)]">
-            {editingItem ? '编辑日程事项' : '添加今日事项'}
+            {editingItem ? '编辑日程事项' : date === today ? '添加今日事项' : `添加 ${date} 的事项`}
           </h3>
           <button
             onClick={onClose}
@@ -107,8 +110,13 @@ export function TaskEditModal({
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
           <div>
-            <label className="text-xs font-semibold text-[var(--text-secondary)]">事项名称</label>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="task-title" className="text-xs font-semibold text-[var(--text-secondary)]">事项名称</label>
+              <HoldToSpeakButton onTranscript={handleTranscript} />
+            </div>
+            {voiceMessage && <p role="status" className="mt-1 text-[11px] text-[var(--text-muted)]">{voiceMessage}</p>}
             <input
+              id="task-title"
               type="text"
               required
               placeholder="例如：组会、取快递、写报告"
@@ -123,6 +131,7 @@ export function TaskEditModal({
               <label className="text-xs font-semibold text-[var(--text-secondary)]">开始时间</label>
               <input
                 type="time"
+                required
                 value={startTime}
                 onChange={(e) => setStartTime(e.target.value)}
                 className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono text-sm text-[var(--text)] outline-none"
@@ -134,7 +143,7 @@ export function TaskEditModal({
                 type="number"
                 min={5}
                 max={360}
-                step={5}
+                step={1}
                 value={durationMinutes}
                 onChange={(e) => setDurationMinutes(Number(e.target.value) || 30)}
                 className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono text-sm text-[var(--text)] outline-none"

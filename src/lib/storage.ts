@@ -1,12 +1,14 @@
 import type {
   AIConfig,
   AIProviderPreset,
+  DailyWellnessLog,
   DayPlan,
   HabitTemplate,
   NotificationPrefs,
   SleepRecord,
   SurveyPreferences,
   UserRolePreset,
+  WellnessPrefs,
 } from '../types/schedule';
 import { loadThemePreference, saveThemePreference, type ThemePreference } from './themes';
 import { getTodayDateStr } from './time';
@@ -18,7 +20,20 @@ const KEYS = {
   aiConfig: 'rhythmai_ai_config_v1',
   notifPrefs: 'rhythmai_notif_prefs_v1',
   surveyPrefs: 'rhythmai_survey_prefs_v1',
+  wellnessPrefs: 'rhythmai_wellness_prefs_v1',
+  wellnessLogs: 'rhythmai_wellness_logs_v1',
 } as const;
+
+export const DEFAULT_WELLNESS_PREFS: WellnessPrefs = {
+  enabled: true,
+  waterGoalMl: 2000,
+  cupSizeMl: 250,
+  defaultChecks: [
+    { id: 'w_water_am', label: '晨起温水' },
+    { id: 'w_antiox', label: '抗氧化蔬果 / 绿茶' },
+    { id: 'w_vit', label: '维生素 / 护眼休息' },
+  ],
+};
 
 export const AI_PROVIDER_PRESETS: Record<
   AIProviderPreset,
@@ -173,6 +188,17 @@ export const DEFAULT_HABITS: HabitTemplate[] = [
     reminderFollowUpMin: 10,
   },
   {
+    id: 'habit_antiox',
+    title: '养生补水 + 抗氧化蔬果/茶饮',
+    category: 'wellness',
+    durationMinutes: 15,
+    preferredWindow: 'afternoon',
+    priority: 2,
+    enabled: true,
+    description: '补充水分与蓝莓/番茄/绿茶等天然抗氧化食物，顺便起身远眺护眼',
+    reminderFollowUpMin: 15,
+  },
+  {
     id: 'habit_winddown',
     title: '今日复盘 & 睡前远离屏幕',
     category: 'rest',
@@ -263,7 +289,8 @@ export function buildHabitsFromSurvey(survey: SurveyPreferences): HabitTemplate[
     else if (h.id === 'habit_cet6_am' || h.id === 'habit_cet6_pm') enabled = picks.has('study');
     else if (h.id === 'habit_exercise') enabled = picks.has('exercise');
     else if (h.id === 'habit_winddown') enabled = picks.has('winddown');
-    else if (h.id === 'habit_hydrate') enabled = picks.has('hydrate') || picks.has('coffee');
+    else if (h.id === 'habit_antiox') enabled = picks.has('wellness');
+    else if (h.id === 'habit_hydrate') enabled = picks.has('hydrate') || picks.has('coffee') || picks.has('wellness');
     else if (h.id === 'habit_lunch_rest') enabled = picks.has('nap');
 
     return { ...h, title, enabled };
@@ -319,44 +346,63 @@ function safeWrite(key: string, value: unknown): void {
   }
 }
 
+function isRealSleepRecord(record: SleepRecord): boolean {
+  if (!record || String(record.id).startsWith('seed_sleep_')) return false;
+  // Older day resets wrote this exact placeholder. Keep entries the user later edited.
+  return !(record.id === 'quick_today' && record.source === 'manual' &&
+    record.bedTime === '23:30' && record.wakeTime === '07:25' &&
+    record.durationMinutes === 475 && record.qualityScore === 82 && record.feeling === 4 &&
+    !record.note && record.deepSleepMinutes === undefined && record.lightSleepMinutes === undefined &&
+    record.remSleepMinutes === undefined && record.awakeCount === undefined);
+}
+
 export function loadSleepRecords(): SleepRecord[] {
   const existing = safeRead<SleepRecord[] | null>(KEYS.sleepRecords, null);
-  if (existing && existing.length > 0) return existing;
+  if (!Array.isArray(existing) || existing.length === 0) return [];
+  // Strip any legacy seeded fake sample records so only real user records appear
+  const realOnly = existing.filter(isRealSleepRecord);
+  if (realOnly.length !== existing.length) {
+    safeWrite(KEYS.sleepRecords, realOnly);
+  }
+  return realOnly;
+}
 
-  // Seed 4 days of realistic sample history so charts & sleep debt look meaningful on first launch
-  const today = new Date();
-  const sample: SleepRecord[] = [3, 2, 1].map((daysAgo, idx) => {
-    const d = new Date(today);
-    d.setDate(d.getDate() - daysAgo);
-    const date = getTodayDateStr(d);
-    const presets = [
-      { bedTime: '23:45', wakeTime: '07:20', durationMinutes: 455, qualityScore: 84, deep: 112, feeling: 4 as const },
-      { bedTime: '00:15', wakeTime: '07:35', durationMinutes: 440, qualityScore: 79, deep: 96, feeling: 3 as const },
-      { bedTime: '23:30', wakeTime: '07:15', durationMinutes: 465, qualityScore: 87, deep: 124, feeling: 4 as const },
-    ][idx];
-    return {
-      id: `seed_sleep_${daysAgo}`,
-      date,
-      bedTime: presets.bedTime,
-      wakeTime: presets.wakeTime,
-      durationMinutes: presets.durationMinutes,
-      qualityScore: presets.qualityScore,
-      deepSleepMinutes: presets.deep,
-      lightSleepMinutes: Math.round(presets.durationMinutes * 0.55),
-      remSleepMinutes: Math.round(presets.durationMinutes * 0.2),
-      awakeCount: 1,
-      feeling: presets.feeling,
-      source: 'manual',
-      note: '示例历史数据（录入你的睡眠记录后将自动更新）',
-      createdAt: d.toISOString(),
-    };
-  });
-  safeWrite(KEYS.sleepRecords, sample);
-  return sample;
+export function loadWellnessPrefs(): WellnessPrefs {
+  return { ...DEFAULT_WELLNESS_PREFS, ...safeRead<Partial<WellnessPrefs>>(KEYS.wellnessPrefs, {}) };
+}
+
+export function saveWellnessPrefs(prefs: WellnessPrefs): void {
+  safeWrite(KEYS.wellnessPrefs, prefs);
+}
+
+export function loadWellnessLogs(): Record<string, DailyWellnessLog> {
+  return safeRead<Record<string, DailyWellnessLog>>(KEYS.wellnessLogs, {});
+}
+
+export function saveWellnessLogs(logs: Record<string, DailyWellnessLog>): void {
+  safeWrite(KEYS.wellnessLogs, logs);
+}
+
+export function getOrCreateDailyWellness(
+  logs: Record<string, DailyWellnessLog>,
+  prefs: WellnessPrefs,
+  date = getTodayDateStr()
+): DailyWellnessLog {
+  const existing = logs[date];
+  if (existing) {
+    return { ...existing, waterGoalMl: prefs.waterGoalMl };
+  }
+  return {
+    date,
+    waterMl: 0,
+    waterGoalMl: prefs.waterGoalMl,
+    checks: prefs.defaultChecks.map((c) => ({ ...c, done: false })),
+  };
 }
 
 export function saveSleepRecords(records: SleepRecord[]): void {
-  const sorted = [...records].sort((a, b) => b.date.localeCompare(a.date));
+  const sorted = records.filter(isRealSleepRecord)
+    .sort((a, b) => b.date.localeCompare(a.date));
   safeWrite(KEYS.sleepRecords, sorted);
 }
 
@@ -412,6 +458,8 @@ export interface BackupPayload {
   aiConfig?: AIConfig;
   surveyPrefs?: SurveyPreferences | null;
   themePref?: ThemePreference;
+  wellnessPrefs?: WellnessPrefs;
+  wellnessLogs?: Record<string, DailyWellnessLog>;
 }
 
 export function exportAllData(includeAI = true): string {
@@ -424,6 +472,8 @@ export function exportAllData(includeAI = true): string {
     notifPrefs: loadNotifPrefs(),
     surveyPrefs: loadSurveyPrefs(),
     themePref: loadThemePreference(),
+    wellnessPrefs: loadWellnessPrefs(),
+    wellnessLogs: loadWellnessLogs(),
     ...(includeAI ? { aiConfig: loadAIConfig() } : {}),
   };
   return JSON.stringify(payload, null, 2);
@@ -453,6 +503,13 @@ export function importAllData(jsonStr: string): BackupPayload {
   }
   if (parsed.themePref) {
     saveThemePreference(parsed.themePref);
+  }
+
+  if (parsed.wellnessPrefs && typeof parsed.wellnessPrefs === 'object') {
+    saveWellnessPrefs({ ...DEFAULT_WELLNESS_PREFS, ...parsed.wellnessPrefs });
+  }
+  if (parsed.wellnessLogs && typeof parsed.wellnessLogs === 'object' && !Array.isArray(parsed.wellnessLogs)) {
+    saveWellnessLogs(parsed.wellnessLogs);
   }
 
   return {

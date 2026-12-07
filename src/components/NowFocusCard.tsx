@@ -121,7 +121,7 @@ export function NowFocusCard({
                   className="liquid-btn inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold disabled:opacity-60"
                 >
                   <RefreshCw className={`h-3 w-3 ${isRescheduling ? 'animate-spin' : ''}`} />
-                  {isRescheduling ? '重排中...' : '顺延重排'}
+                  {isRescheduling ? '顺延中…' : '顺延未完成'}
                 </button>
               </div>
             </div>

@@ -58,7 +58,7 @@ describe('circadian scheduler & anti-forget reschedule engine', () => {
     }
   });
 
-  it('activates recovery mode when sleep is short and skips overdue caffeine past cutoff', () => {
+  it('keeps overdue caffeine intact and only retimes eligible pending tasks', () => {
     const shortSleep: SleepRecord = {
       id: 's_short',
       date: '2026-12-07',
@@ -82,17 +82,28 @@ describe('circadian scheduler & anti-forget reschedule engine', () => {
       aiConfig: DEFAULT_AI_CONFIG,
     });
 
-    // Suppose user gets busy until 16:30 (past 15:30 caffeine cutoff) and triggers reschedule
-    const { plan: rescheduled, droppedCaffeineTitles } = rescheduleRemainingCircadian(
-      plan,
-      timeToMinutes('16:30')
+    const overdue = { startTime: '09:00', endTime: '09:30', durationMinutes: 30 };
+    const base = plan.items[0];
+    const locked = [
+      { ...base, ...overdue, id: 'done', status: 'done' as const, completedAt: '2026-12-07T09:20:00Z' },
+      { ...base, ...overdue, id: 'skipped', status: 'skipped' as const },
+      { ...base, ...overdue, id: 'in_progress', status: 'in_progress' as const },
+      { ...base, ...overdue, id: 'fixed', status: 'pending' as const, isFixed: true },
+      { ...base, ...overdue, id: 'caffeine', status: 'pending' as const, isFixed: false, category: 'caffeine' as const },
+    ];
+    const movable = { ...base, ...overdue, id: 'movable', status: 'pending' as const, isFixed: false, category: 'study' as const };
+    const { plan: rescheduled, movedCount } = rescheduleRemainingCircadian(
+      { ...plan, items: [...locked, movable] }, timeToMinutes('16:30')
     );
 
-    expect(droppedCaffeineTitles.length).toBeGreaterThan(0);
-    const pendingLateCaffeine = rescheduled.items.filter(
-      (i) => (i.category === 'caffeine' || i.category === 'tea') && i.status === 'pending'
-    );
-    expect(pendingLateCaffeine).toHaveLength(0);
+    expect(movedCount).toBe(1);
+    expect(rescheduled.items).toHaveLength(locked.length + 1);
+    for (const item of locked) {
+      expect(rescheduled.items.find((next) => next.id === item.id)).toBe(item);
+    }
+    expect(rescheduled.items.find((next) => next.id === movable.id)).toEqual({
+      ...movable, startTime: '16:35', endTime: '17:05',
+    });
   });
 
   it('builds a tailored, minimal habit set from 3-step onboarding survey', () => {

@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Subtle Liquid Glass Disc centered inside Adaptive Icon safe zone -->
+    <path
+        android:pathData="M54,24 A28,28 0 1,0 54,80 A28,28 0 1,0 54,24 Z"
+        android:strokeWidth="1.2">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="76"
+                android:endY="76"
+                android:startX="32"
+                android:startY="28"
+                android:type="linear">
+                <item android:color="#36FFFFFF" android:offset="0.0" />
+                <item android:color="#0DFFFFFF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="78"
+                android:endY="78"
+                android:startX="30"
+                android:startY="26"
+                android:type="linear">
+                <item android:color="#88FFFFFF" android:offset="0.0" />
+                <item android:color="#24FFFFFF" android:offset="0.5" />
+                <item android:color="#4894D2BD" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Warm Golden-Amber Dawn Sun Orb -->
+    <path android:pathData="M61.5,35 A10.5,10.5 0 1,0 61.5,56 A10.5,10.5 0 1,0 61.5,35 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="70"
+                android:endY="55"
+                android:startX="53"
+                android:startY="36"
+                android:type="linear">
+                <item android:color="#FFFFF5D6" android:offset="0.0" />
+                <item android:color="#FFF9C15A" android:offset="0.48" />
+                <item android:color="#FFE07A38" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Ivory Crescent Moon cradling the Sun ("朝夕") -->
+    <path android:pathData="M51.8,31 A18.2,18.2 0 1,0 70.5,60.8 A14.8,14.8 0 1,1 51.8,31 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="68"
+                android:endY="61"
+                android:startX="38"
+                android:startY="31"
+                android:type="linear">
+                <item android:color="#FFFFFFFF" android:offset="0.0" />
+                <item android:color="#FFCBE4EC" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Serene Circadian Wave Ribbon -->
+    <path
+        android:pathData="M30,74.5 C40,68 48.5,80.5 58.5,73.5 C66.5,68 72.5,71.5 78.5,68"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.8">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="79"
+                android:endY="72"
+                android:startX="30"
+                android:startY="72"
+                android:type="linear">
+                <item android:color="#55A7E8DB" android:offset="0.0" />
+                <item android:color="#EEFFFFFF" android:offset="0.52" />
+                <item android:color="#DDFDE2A6" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Luminous Anchor Dewdrop -->
+    <path
+        android:fillColor="#FFFFF6DC"
+        android:pathData="M58.5,71.4 A2.1,2.1 0 1,0 58.5,75.6 A2.1,2.1 0 1,0 58.5,71.4 Z" />
+</vector>

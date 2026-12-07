@@ -16,6 +16,7 @@ fs.mkdirSync(pkgDir, { recursive: true });
 for (const javaFile of [
   'ScheduleWidgetPlugin.java',
   'WeatherLocationPlugin.java',
+  'VoiceInputPlugin.java',
   'TodayScheduleWidget.java',
   'OngoingScheduleHelper.java',
 ]) {
@@ -35,11 +36,55 @@ for (const [sub, file] of [
   ['drawable', 'widget_pill_bg.xml'],
   ['drawable', 'widget_warn_bg.xml'],
   ['drawable', 'ic_stat_rhythm.xml'],
+  ['mipmap-anydpi-v26', 'ic_launcher.xml'],
+  ['mipmap-anydpi-v26', 'ic_launcher_round.xml'],
 ]) {
   const targetDir = path.join(resDir, sub);
   fs.mkdirSync(targetDir, { recursive: true });
   fs.copyFileSync(path.join(nativeSrc, 'res', sub, file), path.join(targetDir, file));
 }
+
+// Install crisp Liquid Glass adaptive App icon (full gradient vectors in drawable-v24 + API 22 safe fallback in drawable)
+const drawableV24Dir = path.join(resDir, 'drawable-v24');
+const drawableDir = path.join(resDir, 'drawable');
+fs.mkdirSync(drawableV24Dir, { recursive: true });
+fs.mkdirSync(drawableDir, { recursive: true });
+fs.copyFileSync(
+  path.join(nativeSrc, 'res', 'drawable', 'ic_launcher_background.xml'),
+  path.join(drawableV24Dir, 'ic_launcher_background.xml')
+);
+fs.copyFileSync(
+  path.join(nativeSrc, 'res', 'drawable', 'ic_launcher_foreground.xml'),
+  path.join(drawableV24Dir, 'ic_launcher_foreground.xml')
+);
+fs.writeFileSync(
+  path.join(drawableDir, 'ic_launcher_background.xml'),
+  `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#143242" android:pathData="M0,0h108v108h-108z" />
+</vector>
+`,
+  'utf8'
+);
+fs.writeFileSync(
+  path.join(drawableDir, 'ic_launcher_foreground.xml'),
+  `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#F9C15A" android:pathData="M61.5,35 A10.5,10.5 0 1,0 61.5,56 A10.5,10.5 0 1,0 61.5,35 Z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M51.8,31 A18.2,18.2 0 1,0 70.5,60.8 A14.8,14.8 0 1,1 51.8,31 Z" />
+    <path android:pathData="M30,74.5 C40,68 48.5,80.5 58.5,73.5 C66.5,68 72.5,71.5 78.5,68" android:strokeColor="#FFFFFF" android:strokeLineCap="round" android:strokeWidth="2.8" />
+</vector>
+`,
+  'utf8'
+);
 
 // Register app plugins in MainActivity.java
 const mainActivityPath = path.join(pkgDir, 'MainActivity.java');
@@ -53,6 +98,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(ScheduleWidgetPlugin.class);
         registerPlugin(WeatherLocationPlugin.class);
+        registerPlugin(VoiceInputPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }
@@ -69,14 +115,24 @@ const permissions = [
   'android.permission.RECEIVE_BOOT_COMPLETED',
   'android.permission.WAKE_LOCK',
   'android.permission.ACCESS_COARSE_LOCATION',
+  'android.permission.RECORD_AUDIO',
 ];
 
 for (const perm of permissions) {
   if (!manifest.includes(perm)) {
     manifest = manifest.replace(
-      '<application',
+      /^    <application/m,
       `    <uses-permission android:name="${perm}" />\n\n    <application`
     );
+  }
+}
+
+const speechQuery = '        <intent>\n            <action android:name="android.speech.RecognitionService" />\n        </intent>';
+if (!manifest.includes('android.speech.RecognitionService')) {
+  if (/<queries\b[^>]*>/.test(manifest)) {
+    manifest = manifest.replace(/(<queries\b[^>]*>)/, `$1\n${speechQuery}`);
+  } else {
+    manifest = manifest.replace(/^    <application/m, `    <queries>\n${speechQuery}\n    </queries>\n\n    <application`);
   }
 }
 
@@ -98,7 +154,7 @@ const widgetReceiver = `        <receiver
         </receiver>`;
 
 if (manifest.includes('TodayScheduleWidget')) {
-  manifest = manifest.replace(/<receiver[\s\S]*?TodayScheduleWidget[\s\S]*?<\/receiver>/, widgetReceiver.trim());
+  manifest = manifest.replace(/^[ \t]*<receiver\b[^>]*android:name="\.TodayScheduleWidget"[^>]*>[\s\S]*?<\/receiver>/m, widgetReceiver);
 } else {
   manifest = manifest.replace('</application>', `\n${widgetReceiver}\n    </application>`);
 }
@@ -152,4 +208,4 @@ if (fs.existsSync(appGradlePath)) {
   console.log(`[inject-android-native] 已写入固定签名配置，版本号 versionCode=${versionCode} (${versionName})`);
 }
 
-console.log('[inject-android-native] 已成功注入 Android 桌面交互小部件（支持一键添加、主题联动、自动翻页与桌面打卡）！');
+console.log('[inject-android-native] 已注入桌面小部件、天气定位和语音输入插件。');

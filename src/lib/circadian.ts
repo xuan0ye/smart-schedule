@@ -54,30 +54,31 @@ export function analyzeSleepInsights(
     Math.round(recent.slice(0, 5).reduce((sum, r) => sum + Math.max(0, targetMin - r.durationMinutes), 0))
   );
 
-  const recoveryMode =
-    latest.durationMinutes < 390 || latest.qualityScore < 72 || latest.feeling <= 2;
+  const score = latest.qualityScore;
+  const scoreLabel = score === undefined ? '' : `（评分 ${score}）`;
+  const recoveryMode = latest.durationMinutes < 390 || (score !== undefined && score < 72) || latest.feeling <= 2;
 
   if (recoveryMode) {
     return {
       avgDurationMinutes: avg,
       sleepDebtMinutes: debt,
       latestDurationMinutes: latest.durationMinutes,
-      latestScore: latest.qualityScore,
+      latestScore: score ?? 80,
       recoveryMode: true,
       energyLabel: '轻度缺觉 · 护航模式',
-      energyDescription: `昨晚睡眠 ${formatDuration(latest.durationMinutes)}（评分 ${latest.qualityScore}），今天自动缩短单段高强度科研时长，延长午间恢复，并把傍晚运动调温和。`,
+      energyDescription: `昨晚睡眠 ${formatDuration(latest.durationMinutes)}${scoreLabel}，今天自动缩短单段高强度科研时长，延长午间恢复，并把傍晚运动调温和。`,
     };
   }
 
-  if (latest.durationMinutes >= targetMin && latest.qualityScore >= 82) {
+  if (latest.durationMinutes >= targetMin && (score ?? (latest.feeling >= 4 ? 82 : 80)) >= 82) {
     return {
       avgDurationMinutes: avg,
       sleepDebtMinutes: debt,
       latestDurationMinutes: latest.durationMinutes,
-      latestScore: latest.qualityScore,
+      latestScore: score ?? 80,
       recoveryMode: false,
       energyLabel: '精力充沛 · 黄金状态',
-      energyDescription: `昨晚睡眠 ${formatDuration(latest.durationMinutes)}（评分 ${latest.qualityScore}），上午皮质醇回落后将迎来高专注窗口，适合攻坚核心科研任务。`,
+      energyDescription: `昨晚睡眠 ${formatDuration(latest.durationMinutes)}${scoreLabel}，上午皮质醇回落后将迎来高专注窗口，适合攻坚核心科研任务。`,
     };
   }
 
@@ -85,7 +86,7 @@ export function analyzeSleepInsights(
     avgDurationMinutes: avg,
     sleepDebtMinutes: debt,
     latestDurationMinutes: latest.durationMinutes,
-    latestScore: latest.qualityScore,
+    latestScore: score ?? 80,
     recoveryMode: false,
     energyLabel: '状态平稳 · 稳步推进',
     energyDescription: `昨晚睡眠 ${formatDuration(latest.durationMinutes)}，近 ${recent.length} 天均值 ${formatDuration(avg)}，按标准昼夜节律分配学习、科研与饮品时间。`,
@@ -368,114 +369,60 @@ export function generateCircadianPlan(params: {
   };
 }
 
+export function canRescheduleItem(item: ScheduleItem): boolean {
+  return item.status === 'pending' && !item.isFixed;
+}
+
 export function rescheduleRemainingCircadian(
   plan: DayPlan,
   nowMinutes: number
-): { plan: DayPlan; movedCount: number; droppedCaffeineTitles: string[] } {
-  const locked = plan.items.filter(
-    (item) =>
-      item.status === 'done' ||
-      item.status === 'skipped' ||
-      (item.isFixed && timeToMinutes(item.endTime) > nowMinutes)
-  );
-
-  const movable = plan.items
-    .filter(
-      (item) =>
-        (item.status === 'pending' || item.status === 'in_progress') &&
-        !(item.isFixed && timeToMinutes(item.endTime) > nowMinutes)
-    )
-    .sort((a, b) => {
-      const aOverdue = timeToMinutes(a.endTime) <= nowMinutes ? 0 : 1;
-      const bOverdue = timeToMinutes(b.endTime) <= nowMinutes ? 0 : 1;
-      if (aOverdue !== bOverdue) return aOverdue - bOverdue;
-      if (a.priority !== b.priority) return a.priority - b.priority;
-      return timeToMinutes(a.startTime) - timeToMinutes(b.startTime);
-    });
-
+): { plan: DayPlan; movedCount: number } {
   const rawBedMin = timeToMinutes(plan.targetBedTime || '23:30');
   const bedMin = rawBedMin < 240 ? rawBedMin + 1440 : rawBedMin;
-  const maxDayEnd = Math.min(bedMin - 10, 23 * 60 + 50);
+  const maxDayEnd = Math.min(bedMin - 10, 23 * 60 + 59);
   const caffeineCutoffMin = timeToMinutes(plan.caffeineCutoffTime || '15:30');
+  const earliest = Math.ceil(Math.max(nowMinutes + 5, 6 * 60) / 5) * 5;
+  const placements = new Map(plan.items.map((item) => [item.id, item]));
+  const pending = plan.items.filter(canRescheduleItem).sort((a, b) => {
+    const aOverdue = timeToMinutes(a.startTime) < earliest;
+    const bOverdue = timeToMinutes(b.startTime) < earliest;
+    if (aOverdue !== bOverdue) return aOverdue ? -1 : 1;
+    return a.priority - b.priority || timeToMinutes(a.startTime) - timeToMinutes(b.startTime);
+  });
 
-  const occupied: TimeSlot[] = locked
-    .filter((i) => timeToMinutes(i.endTime) > nowMinutes)
-    .map((i) => ({ start: timeToMinutes(i.startTime), end: timeToMinutes(i.endTime) }));
-
-  let cursor = roundToFiveMinutes(Math.max(nowMinutes + 5, 6 * 60));
-  const rescheduled: ScheduleItem[] = [...locked];
-  const droppedCaffeineTitles: string[] = [];
   let movedCount = 0;
-
-  for (const item of movable) {
-    const isCaffeine = item.category === 'caffeine' || item.category === 'tea';
-    if (isCaffeine && cursor + item.durationMinutes > caffeineCutoffMin) {
-      droppedCaffeineTitles.push(item.title);
-      rescheduled.push({
-        ...item,
-        status: 'skipped',
-        reason: `当前已临近/超过 ${plan.caffeineCutoffTime} 咖啡因截止线，为保护今晚睡眠已自动跳过（可改喝温水或花茶）。`,
-      });
-      movedCount += 1;
-      continue;
-    }
-
+  for (const item of pending) {
     const originalStart = timeToMinutes(item.startTime);
-    const desiredStart = Math.max(cursor, originalStart);
+    const minStart = Math.ceil(Math.max(earliest, originalStart) / 5) * 5;
+    const isCaffeine = item.category === 'caffeine' || item.category === 'tea';
     const maxEnd = isCaffeine ? Math.min(caffeineCutoffMin, maxDayEnd) : maxDayEnd;
+    if (minStart + item.durationMinutes > maxEnd) continue;
 
-    let slotStart = findAvailableStart(desiredStart, item.durationMinutes, cursor, maxEnd, occupied, 5);
-    let duration = item.durationMinutes;
+    const occupied = Array.from(placements.values())
+      .filter((other) => other.id !== item.id && other.status !== 'skipped')
+      .map((other) => ({
+        start: timeToMinutes(other.startTime),
+        end: Math.max(timeToMinutes(other.endTime), other.status === 'in_progress' ? earliest : 0),
+      }))
+      .filter((slot) => slot.end > minStart);
+    const slotStart = findAvailableStart(minStart, item.durationMinutes, minStart, maxEnd, occupied, 5);
+    if (slotStart === null || slotStart === originalStart) continue;
 
-    // If tight on time today, compress long blocks slightly so high-priority tasks still fit!
-    if (slotStart === null && duration > 25) {
-      duration = Math.max(20, Math.round(duration * 0.65 / 5) * 5);
-      slotStart = findAvailableStart(cursor, duration, cursor, maxEnd, occupied, 5);
-    }
-
-    if (slotStart === null) {
-      // Couldn't fit before bedtime; keep at end with clear warning
-      rescheduled.push({
-        ...item,
-        reason: '今天剩余时间已满，建议优先完成高优任务或将此项转入明天。',
-      });
-      continue;
-    }
-
-    const slotEnd = slotStart + duration;
-    occupied.push({ start: slotStart, end: slotEnd });
-    const changed = slotStart !== originalStart || duration !== item.durationMinutes;
-    if (changed) movedCount += 1;
-
-    rescheduled.push({
+    placements.set(item.id, {
       ...item,
       startTime: minutesToTime(slotStart),
-      endTime: minutesToTime(slotEnd),
-      durationMinutes: duration,
-      status: 'pending',
-      snoozeCount: changed ? item.snoozeCount + 1 : item.snoozeCount,
-      reason: changed
-        ? `已根据当前时间 ${minutesToTime(nowMinutes)} 动态重排顺延${duration < item.durationMinutes ? '并精简时长' : ''}，确保不漏做。`
-        : item.reason,
+      endTime: minutesToTime(slotStart + item.durationMinutes),
     });
-
-    cursor = slotEnd + 5;
+    movedCount += 1;
   }
-
-  rescheduled.sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
-
+  if (!movedCount) return { plan, movedCount };
   return {
     plan: {
       ...plan,
       updatedAt: new Date().toISOString(),
-      aiSummary:
-        droppedCaffeineTitles.length > 0
-          ? `已于 ${minutesToTime(nowMinutes)} 重排剩余日程；为避免影响今晚睡眠，已自动跳过 ${droppedCaffeineTitles.join('、')}。`
-          : `已于 ${minutesToTime(nowMinutes)} 根据当前进度智能重排剩余日程，优先保底核心科研、六级学习与运动。`,
-      items: rescheduled,
+      items: Array.from(placements.values()).sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime)),
     },
     movedCount,
-    droppedCaffeineTitles,
   };
 }
 
@@ -498,6 +445,14 @@ export const CATEGORY_META: Record<
     badgeText: 'text-emerald-800',
     dotColor: 'bg-emerald-500',
     ringColor: 'border-emerald-200',
+  },
+  wellness: {
+    label: '养生抗氧化',
+    emoji: '🌿',
+    badgeBg: 'bg-lime-50',
+    badgeText: 'text-lime-800',
+    dotColor: 'bg-lime-600',
+    ringColor: 'border-lime-200',
   },
   research: {
     label: '深度科研',

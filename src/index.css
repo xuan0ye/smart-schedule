@@ -309,6 +309,11 @@
   }
 }
 
+[data-wallpaper="on"],
+[data-wallpaper="on"] body {
+  background-color: transparent !important;
+}
+
 .app-ambient-shell {
   background-color: var(--bg);
   background-image: var(--ambient);

@@ -8,19 +8,24 @@ import type {
   SleepRecord,
   TaskCategory,
 } from '../types/schedule';
+import { canRescheduleItem } from './circadian';
 import {
   computeCaffeineCutoff,
   computeSleepDurationMinutes,
   getCurrentTimeStr,
   getTodayDateStr,
+  isCalendarDate,
   minutesToTime,
   timeToMinutes,
   uid,
 } from './time';
 
+const VALID_CLOCK = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+
 const VALID_CATEGORIES: TaskCategory[] = [
   'caffeine',
   'tea',
+  'wellness',
   'research',
   'study',
   'exercise',
@@ -69,12 +74,14 @@ export function parseSleepJsonRobust(rawText: string): Partial<ParsedSleepResult
   const bedMatch = rawText.match(/"?bedTime"?\s*[:：]\s*"?(\d{1,2}:\d{2})"?/i);
   const wakeMatch = rawText.match(/"?wakeTime"?\s*[:：]\s*"?(\d{1,2}:\d{2})"?/i);
   const durMatch = rawText.match(/"?durationMinutes"?\s*[:：]\s*(\d{2,3})/i);
+  const dateMatch = rawText.match(/"?date"?\s*[:：]\s*"?(\d{4}-\d{2}-\d{2})/i);
   const scoreMatch = rawText.match(/"?qualityScore"?\s*[:：]\s*(\d{1,3})/i);
   const deepMatch = rawText.match(/"?deepSleepMinutes"?\s*[:：]\s*(\d{1,3})/i);
   const summaryMatch = rawText.match(/"?summary"?\s*[:：]\s*"([^"]+)"/i);
 
   if (bedMatch || wakeMatch) {
     return {
+      date: dateMatch?.[1],
       bedTime: bedMatch?.[1],
       wakeTime: wakeMatch?.[1],
       durationMinutes: durMatch ? Number.parseInt(durMatch[1], 10) : undefined,
@@ -400,109 +407,66 @@ export async function rescheduleWithAI(params: {
   aiConfig: AIConfig;
   userContext?: string;
 }): Promise<DayPlan> {
-  const locked = params.plan.items.filter(
-    (item) =>
-      item.status === 'done' ||
-      item.status === 'skipped' ||
-      (item.isFixed && timeToMinutes(item.endTime) > timeToMinutes(params.nowTime))
-  );
-
-  const pendingItems = params.plan.items.filter(
-    (item) =>
-      (item.status === 'pending' || item.status === 'in_progress') &&
-      !(item.isFixed && timeToMinutes(item.endTime) > timeToMinutes(params.nowTime))
-  );
-
-  const systemPrompt = `你是用户的动态日程重排助手。现在时间是 ${params.nowTime}，用户可能延误或漏做了一些任务。
-请只重新安排 pendingItems 列表里的任务，全部排在 ${params.nowTime} 之后且 ${params.plan.targetBedTime} 之前，避免与 fixedFutureItems 时间重叠。
-规则：
-1. 咖啡和茶（category 为 caffeine 或 tea）若当前已经超过或临近 ${params.plan.caffeineCutoffTime}，直接设为 status="skipped" 并解释原因，绝对不要排在晚上。
-2. 优先保障 priority=1 的核心任务（如科研、六级背单词、运动），时间紧张时可适度压缩时长，减少用户焦虑。
-3. 只返回 JSON：
-{
-  "aiSummary": "1-2句鼓励式重排说明",
-  "items": [
-    {
-      "id": "原任务id",
-      "startTime": "HH:mm",
-      "endTime": "HH:mm",
-      "status": "pending|skipped",
-      "reason": "重排说明"
-    }
-  ]
-}`;
-
+  const { plan, nowTime, aiConfig } = params;
+  const pending = plan.items.filter(canRescheduleItem);
+  if (!pending.length) return plan;
+  const now = timeToMinutes(nowTime);
+  const bedtime = timeToMinutes(plan.targetBedTime);
+  const dayEnd = bedtime < 240 ? 1439 : bedtime;
+  const cutoff = timeToMinutes(plan.caffeineCutoffTime);
   const raw = await callOpenAICompatible({
-    baseUrl: params.aiConfig.baseUrl,
-    apiKey: params.aiConfig.apiKey,
-    model: params.aiConfig.model,
+    baseUrl: aiConfig.baseUrl,
+    apiKey: aiConfig.apiKey,
+    model: aiConfig.model,
     messages: [
-      { role: 'system', content: systemPrompt },
+      {
+        role: 'system',
+        content: `只顺延 pendingItems 中的任务。保留原时长，开始时间不早于当前时间和原开始时间。避开其他任务，勿跨日，今晚就寝前结束。咖啡和茶在截止前结束。无法安排则省略该项。只返回 JSON {"items":[{"id":"原任务id","startTime":"HH:mm"}]}。`,
+      },
       {
         role: 'user',
-        content: JSON.stringify(
-          {
-            nowTime: params.nowTime,
-            targetBedTime: params.plan.targetBedTime,
-            caffeineCutoffTime: params.plan.caffeineCutoffTime,
-            userNote: params.userContext || '刚忙完/稍微拖延了一会，请帮我顺延剩下的安排',
-            fixedFutureItems: locked
-              .filter((i) => i.isFixed)
-              .map((i) => ({ title: i.title, startTime: i.startTime, endTime: i.endTime })),
-            pendingItems: pendingItems.map((i) => ({
-              id: i.id,
-              title: i.title,
-              category: i.category,
-              originalStart: i.startTime,
-              durationMinutes: i.durationMinutes,
-              priority: i.priority,
-            })),
-          },
-          null,
-          2
-        ),
+        content: JSON.stringify({
+          nowTime, targetBedTime: plan.targetBedTime, caffeineCutoffTime: plan.caffeineCutoffTime,
+          userNote: params.userContext,
+          lockedItems: plan.items.filter((item) => !canRescheduleItem(item) && item.status !== 'skipped')
+            .map(({ title, startTime, endTime }) => ({ title, startTime, endTime })),
+          pendingItems: pending.map(({ id, title, category, startTime, durationMinutes, priority }) =>
+            ({ id, title, category, startTime, durationMinutes, priority })),
+        }),
       },
     ],
     temperature: 0.25,
   });
 
-  const parsed = JSON.parse(extractJsonBlock(raw)) as {
-    aiSummary?: string;
-    items?: Array<{ id?: string; startTime?: string; endTime?: string; status?: string; reason?: string }>;
-  };
-
-  const updateMap = new Map<string, { startTime?: string; endTime?: string; status?: string; reason?: string }>();
-  for (const entry of parsed.items || []) {
-    if (entry.id) updateMap.set(entry.id, entry);
-  }
-
-  const updatedPending: ScheduleItem[] = pendingItems.map((item) => {
-    const patch = updateMap.get(item.id);
-    if (!patch) return item;
-    const startTime = normalizeHHMM(patch.startTime, item.startTime);
-    const startMin = timeToMinutes(startTime);
-    let endMin = timeToMinutes(normalizeHHMM(patch.endTime, item.endTime));
-    if (endMin <= startMin) endMin = startMin + item.durationMinutes;
-    return {
-      ...item,
-      startTime,
-      endTime: minutesToTime(endMin),
-      durationMinutes: endMin - startMin,
-      status: patch.status === 'skipped' ? 'skipped' : 'pending',
-      snoozeCount: item.snoozeCount + 1,
-      reason: patch.reason || `AI 已于 ${params.nowTime} 动态重排`,
-    };
+  const parsed = JSON.parse(extractJsonBlock(raw)) as { items?: { id: string; startTime: string }[] };
+  if (!Array.isArray(parsed.items)) throw new Error('排程模型返回格式无效');
+  const suggestions = new Map(parsed.items.map(({ id, startTime }) => [id, startTime]));
+  const next = plan.items.map((item) => {
+    if (!canRescheduleItem(item)) return item;
+    const startTime = suggestions.get(item.id);
+    if (!startTime || !VALID_CLOCK.test(startTime) || startTime === item.startTime) return item;
+    const start = timeToMinutes(startTime);
+    const end = start + item.durationMinutes;
+    const isCaffeine = item.category === 'caffeine' || item.category === 'tea';
+    if (start < Math.max(now, timeToMinutes(item.startTime)) ||
+      end > Math.min(dayEnd, isCaffeine ? cutoff : 1439)) return item;
+    return { ...item, startTime, endTime: minutesToTime(end) };
   });
 
-  const merged = [...locked, ...updatedPending].sort(
-    (a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime)
-  );
-
+  for (const [index, item] of next.entries()) {
+    if (item === plan.items[index]) continue;
+    const start = timeToMinutes(item.startTime);
+    const end = timeToMinutes(item.endTime);
+    if (next.some((other) => other.id !== item.id && other.status !== 'skipped' &&
+      start < timeToMinutes(other.endTime) && timeToMinutes(other.startTime) < end)) {
+      throw new Error('排程模型返回了重叠的时间段');
+    }
+  }
+  if (next.every((item, index) => item === plan.items[index])) return plan;
   return {
-    ...params.plan,
-    aiSummary: parsed.aiSummary || `AI 已于 ${params.nowTime} 重新平衡今天剩余安排。`,
+    ...plan,
     updatedAt: new Date().toISOString(),
-    items: merged,
+    items: next.sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime)),
   };
 }
 
@@ -521,11 +485,13 @@ export async function parseWatchSleepScreenshot(
   // Put instructions inside the user multimodal turn for maximum compatibility across DashScope VL / OpenAI / Gemini gateways
   const promptText = `你是睡眠数据提取助手，专门识别各类智能手表、手环或健康 App（包括 Apple 健康/Apple Watch、华为运动健康、小米运动健康、荣耀运动健康、Garmin Connect、OPPO/vivo 健康、Samsung Health、Sleep Cycle 等）的睡眠详情截图。
 请准确读取截图中的：入睡时间、起床时间、总睡眠时长（分钟）、睡眠评分（0-100）、深睡时长（分钟）、浅睡时长（分钟）、快速眼动REM时长（分钟）、清醒次数。
+另外，如果截图清楚显示该次睡眠记录的日期，提取为 "date": "YYYY-MM-DD"（跨夜取起床日期）。若只显示 MM月DD日，使用当前年份 ${getTodayDateStr().slice(0, 4)}。无明确记录日期时省略 date。
 请严格只输出以下格式的 JSON（不要输出任何额外解释文字）：
 {
   "bedTime": "HH:mm",
   "wakeTime": "HH:mm",
   "durationMinutes": 450,
+  "date": "YYYY-MM-DD",
   "qualityScore": 84,
   "deepSleepMinutes": 110,
   "lightSleepMinutes": 240,
@@ -553,22 +519,27 @@ export async function parseWatchSleepScreenshot(
   });
 
   const parsed = parseSleepJsonRobust(raw);
-  const bedTime = normalizeHHMM(parsed.bedTime, '23:30');
-  const wakeTime = normalizeHHMM(parsed.wakeTime, '07:30');
+  const bedTime = typeof parsed?.bedTime === 'string' ? parsed.bedTime.trim().padStart(5, '0') : '';
+  const wakeTime = typeof parsed?.wakeTime === 'string' ? parsed.wakeTime.trim().padStart(5, '0') : '';
+  if (!bedTime || !wakeTime || !VALID_CLOCK.test(bedTime) || !VALID_CLOCK.test(wakeTime)) {
+    throw new Error('截图中未能识别完整的入睡和起床时间，请手动填写或换一张截图');
+  }
   const computedDuration = computeSleepDurationMinutes(bedTime, wakeTime);
   const durationMinutes =
     typeof parsed.durationMinutes === 'number' && parsed.durationMinutes > 60 && parsed.durationMinutes < 960
       ? Math.round(parsed.durationMinutes)
       : computedDuration;
 
+  const date = isCalendarDate(parsed.date) && parsed.date <= getTodayDateStr() ? parsed.date : undefined;
   return {
+    date,
     bedTime,
     wakeTime,
     durationMinutes,
     qualityScore:
       typeof parsed.qualityScore === 'number'
-        ? Math.min(100, Math.max(20, Math.round(parsed.qualityScore)))
-        : 80,
+        ? Math.min(100, Math.max(0, Math.round(parsed.qualityScore)))
+        : undefined,
     deepSleepMinutes: typeof parsed.deepSleepMinutes === 'number' ? Math.round(parsed.deepSleepMinutes) : undefined,
     lightSleepMinutes:
       typeof parsed.lightSleepMinutes === 'number' ? Math.round(parsed.lightSleepMinutes) : undefined,
