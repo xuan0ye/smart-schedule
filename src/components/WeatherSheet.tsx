@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Check, Loader2, MapPin, RefreshCw, Search, X } from 'lucide-react';
+import { searchLocalCnCities } from '../lib/cnCities';
 import {
   searchCityByName,
   WEATHER_SCENE_EMOJI,
@@ -63,13 +64,21 @@ export function WeatherSheet({
     };
   }, []);
 
+  const updateQuery = (value: string) => {
+    searchRequest.current?.abort();
+    searchRequest.current = null;
+    setSearching(false);
+    setQuery(value);
+    setResults(searchLocalCnCities(value));
+    setSearchMessage('');
+  };
+
   const handleSearch = async (e: FormEvent) => {
     e.preventDefault();
     if (!query.trim() || searching) return;
     const controller = new AbortController();
     searchRequest.current = controller;
     setSearching(true);
-    setResults([]);
     setSearchMessage('');
     try {
       const list = await searchCityByName(query, controller.signal);
@@ -79,7 +88,10 @@ export function WeatherSheet({
     } catch {
       if (!controller.signal.aborted) setSearchMessage('城市搜索暂时不可用，请稍后重试。');
     } finally {
-      if (!controller.signal.aborted) setSearching(false);
+      if (searchRequest.current === controller) {
+        searchRequest.current = null;
+        setSearching(false);
+      }
     }
   };
 
@@ -136,13 +148,7 @@ export function WeatherSheet({
             <input
               type="text"
               value={query}
-              onChange={(e) => {
-                searchRequest.current?.abort();
-                setSearching(false);
-                setQuery(e.target.value);
-                setResults([]);
-                setSearchMessage('');
-              }}
+              onChange={(e) => updateQuery(e.target.value)}
               aria-label="城市名称"
               placeholder="搜城市名，如北京、杭州"
               className="min-w-0 w-full bg-transparent text-base text-[var(--text)] outline-none"
@@ -164,7 +170,7 @@ export function WeatherSheet({
 
         {prefs.customCity && (
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--surface-2)] px-3 py-1.5 text-[11px]">
-            <span className="min-w-0 break-words text-[var(--text-secondary)]">已固定城市：{prefs.customCity.name}</span>
+            <span className="min-w-0 break-words text-[var(--text-secondary)]">已固定城市：{[prefs.customCity.name, prefs.customCity.admin1].filter(Boolean).join(' · ')}</span>
             <button
               type="button"
               onClick={() => onSelectCity(undefined)}
@@ -182,9 +188,8 @@ export function WeatherSheet({
                 key={`${c.name}_${idx}`}
                 type="button"
                 onClick={() => {
-                  onSelectCity({ name: c.name, lat: c.lat, lon: c.lon });
-                  setResults([]);
-                  setQuery('');
+                  onSelectCity({ name: c.name, admin1: c.admin1, country: c.country, lat: c.lat, lon: c.lon });
+                  updateQuery('');
                 }}
                 className="liquid-btn flex w-full flex-wrap items-center justify-between gap-x-2 rounded-xl px-3 py-2 text-left text-xs"
               >

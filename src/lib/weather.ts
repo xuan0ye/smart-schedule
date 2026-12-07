@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { isStrongLocalCnCityMatch, searchLocalCnCities } from './cnCities';
 
 export const WEATHER_SCENE_EMOJI = {
   night_clear: '🌙',
@@ -258,16 +259,82 @@ async function fetchIpLocation(signal?: AbortSignal): Promise<WeatherCity | null
   return hasCoordinates(city) ? city : null;
 }
 
+interface GeocodingResult {
+  name: string;
+  admin1?: string;
+  country?: string;
+  latitude: number;
+  longitude: number;
+  feature_code?: string;
+  population?: number;
+}
+
+const GEOCODING_FEATURE_RANK: Readonly<Record<string, number>> = {
+  PPLC: 6,
+  PPLA: 5,
+  PPLA2: 4,
+  PPLA3: 3,
+  PPLA4: 2,
+  PPL: 1,
+};
+
+function normalizePlaceName(name = ''): string {
+  return name.normalize('NFKC').trim().toLowerCase().replace(/\s+/gu, '');
+}
+
+function normalizeCityName(name: string): string {
+  return normalizePlaceName(name).replace(/^(\p{Script=Han}+)市$/u, '$1');
+}
+
+function removeDuplicateCities(cities: WeatherCity[]): WeatherCity[] {
+  const unique: WeatherCity[] = [];
+  for (const city of cities) {
+    const name = normalizeCityName(city.name);
+    const admin1 = normalizePlaceName(city.admin1).replace(/(?:维吾尔|壮族|回族)?自治区$|特别行政区$|[省市]$/u, '');
+    const country = normalizePlaceName(city.country);
+    const duplicate = unique.some((other) => {
+      const otherAdmin1 = normalizePlaceName(other.admin1).replace(/(?:维吾尔|壮族|回族)?自治区$|特别行政区$|[省市]$/u, '');
+      const otherCountry = normalizePlaceName(other.country);
+      if (admin1 === otherAdmin1 && country === otherCountry && name === normalizeCityName(other.name)) return true;
+      if ((admin1 && otherAdmin1 && admin1 !== otherAdmin1) || (country && otherCountry && country !== otherCountry)) return false;
+      return Math.abs(city.lat - other.lat) < 0.15 && Math.abs(city.lon - other.lon) < 0.15;
+    });
+    if (!duplicate) unique.push(city);
+  }
+  return unique;
+}
+
 export async function searchCityByName(query: string, signal?: AbortSignal): Promise<WeatherCity[]> {
-  const name = query.trim();
-  if (!name) return [];
-  const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=5&language=zh&format=json`;
-  const data = await fetchJson<{
-    results?: Array<{ name: string; admin1?: string; country?: string; latitude: number; longitude: number }>;
-  }>(url, signal);
-  return (data.results ?? [])
-    .map(({ name, admin1, country, latitude, longitude }) => ({ name, admin1, country, lat: latitude, lon: longitude }))
-    .filter((city) => typeof city.name === 'string' && city.name.trim() && hasCoordinates(city));
+  const name = query.normalize('NFKC').trim();
+  if (!name || signal?.aborted) return [];
+
+  const local = searchLocalCnCities(name, 8);
+  if (isStrongLocalCnCityMatch(name, local[0])) return local;
+
+  const variants = /^\p{Script=Han}+$/u.test(name) && !/[市县区州盟镇]$/u.test(name)
+    ? [name + '市', name]
+    : [name];
+  const responses = await Promise.allSettled(variants.map((variant) => {
+    const params = new URLSearchParams({ name: variant, count: '15', language: 'zh', format: 'json' });
+    return fetchJson<{ results?: GeocodingResult[] }>('https://geocoding-api.open-meteo.com/v1/search?' + params, signal);
+  }));
+  if (signal?.aborted) return [];
+
+  const normalizedQuery = normalizeCityName(name);
+  const remote = responses
+    .flatMap((response) => response.status === 'fulfilled' ? response.value.results ?? [] : [])
+    .map(({ name, admin1, country, latitude, longitude, feature_code, population }) => ({
+      city: { name, admin1, country, lat: latitude, lon: longitude },
+      rank: feature_code ? GEOCODING_FEATURE_RANK[feature_code] ?? 0 : 0,
+      population: isNumber(population) ? population : 0,
+    }))
+    .filter(({ city }) => typeof city.name === 'string' && city.name.trim() && hasCoordinates(city))
+    .map((result) => ({ ...result, exact: Number(normalizeCityName(result.city.name) === normalizedQuery) }))
+    .sort((a, b) => b.rank - a.rank || b.population - a.population || b.exact - a.exact)
+    .map(({ city }) => city);
+  const failure = responses.find((response) => response.status === 'rejected');
+  if (!remote.length && !local.length && failure) throw failure.reason;
+  return removeDuplicateCities([...remote, ...local]).slice(0, 8);
 }
 
 interface ForecastResponse {
