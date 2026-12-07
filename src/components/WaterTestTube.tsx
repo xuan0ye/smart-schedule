@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type PointerEvent } from 'react';
 import {
+  getLatestGravityReading,
   needsIOSMotionPermission,
   requestIOSMotionPermission,
   subscribeGravityTilt,
@@ -27,9 +28,9 @@ const TUBE_X = 20;
 const TUBE_W = 48;
 const TUBE_TOP = 18;
 const TUBE_BOTTOM = 136;
-const TUBE_RADIUS = TUBE_W / 2; // 24 -> perfect rounded hemispherical test tube base
+const TUBE_RADIUS = TUBE_W / 2; // 24 -> rounded hemispherical test tube base
 const TUBE_CENTER_X = TUBE_X + TUBE_W / 2; // 44
-const LIQUID_MIN_Y = 30; // 100% fill sits comfortably below flared rim
+const LIQUID_MIN_Y = 30; // 100% fill sits cleanly below flared rim
 const LIQUID_MAX_Y = TUBE_BOTTOM - 2; // 0% fill
 
 function buildWavePath(
@@ -39,8 +40,8 @@ function buildWavePath(
   amp: number,
   extraOffset = 0
 ): string {
-  const x0 = TUBE_X - 24;
-  const x1 = TUBE_X + TUBE_W + 24;
+  const x0 = TUBE_X - 30;
+  const x1 = TUBE_X + TUBE_W + 30;
   const steps = 16;
   const parts: string[] = [];
 
@@ -57,14 +58,14 @@ function buildWavePath(
     parts.push(`${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`);
   }
 
-  parts.push(`L ${x1} ${VB_H + 30}`);
-  parts.push(`L ${x0} ${VB_H + 30} Z`);
+  parts.push(`L ${x1} ${VB_H + 40}`);
+  parts.push(`L ${x0} ${VB_H + 40} Z`);
   return parts.join(' ');
 }
 
 function buildMeniscusPath(surfaceY: number, tiltSlope: number, phase: number, amp: number): string {
-  const x0 = TUBE_X - 6;
-  const x1 = TUBE_X + TUBE_W + 6;
+  const x0 = TUBE_X - 8;
+  const x1 = TUBE_X + TUBE_W + 8;
   const steps = 14;
   const parts: string[] = [];
 
@@ -83,13 +84,13 @@ function buildMeniscusPath(surfaceY: number, tiltSlope: number, phase: number, a
 }
 
 function createInitialBubbles(): Bubble[] {
-  return Array.from({ length: 9 }, (_, i) => ({
+  return Array.from({ length: 10 }, (_, i) => ({
     x: TUBE_X + 8 + ((i * 11) % (TUBE_W - 16)),
-    y: TUBE_BOTTOM - 10 - i * 11,
+    y: TUBE_BOTTOM - 10 - i * 10,
     r: 1.1 + (i % 3) * 0.65,
-    speed: 10 + (i % 4) * 5.5,
+    speed: 11 + (i % 4) * 5.5,
     phase: i * 1.1,
-    opacity: 0.28 + (i % 3) * 0.16,
+    opacity: 0.3 + (i % 3) * 0.16,
   }));
 }
 
@@ -98,7 +99,7 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
   const fillRatio = Math.max(0, Math.min(1, goalMl > 0 ? waterMl / goalMl : 0));
   const goalReached = goalMl > 0 && waterMl >= goalMl;
 
-  const [sensorActive, setSensorActive] = useState(false);
+  const [sensorActive, setSensorActive] = useState(() => getLatestGravityReading() !== null);
   const [iosNeedsTap, setIosNeedsTap] = useState(() => needsIOSMotionPermission());
   const [pouring, setPouring] = useState(false);
 
@@ -108,14 +109,16 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
   const pourStreamRef = useRef<SVGLineElement>(null);
   const bubbleRefs = useRef<(SVGCircleElement | null)[]>([]);
 
+  const initialGravity = getLatestGravityReading();
   const physics = useRef({
     targetFill: fillRatio,
     currentFill: fillRatio,
     fillVel: 0,
-    targetTilt: 0,
-    currentTilt: 0,
-    tiltVel: 0,
-    waveEnergy: 0.25,
+    targetTilt: initialGravity?.tiltRad ?? 0,
+    currentTilt: initialGravity?.tiltRad ?? 0,
+    // Gentle entrance ripple the moment the user switches onto this page
+    tiltVel: fillRatio > 0 ? 0.65 : 0,
+    waveEnergy: fillRatio > 0 ? 0.65 : 0.2,
     phase: 0,
     pourAlpha: 0,
     bubbles: createInitialBubbles(),
@@ -131,47 +134,55 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
     p.prevMl = waterMl;
 
     if (delta > 0) {
-      p.tiltVel += (Math.random() > 0.5 ? 1 : -1) * 1.65;
-      p.waveEnergy = Math.min(1.6, p.waveEnergy + 1.05);
+      p.tiltVel += (Math.random() > 0.5 ? 1 : -1) * 1.85;
+      p.waveEnergy = Math.min(1.8, p.waveEnergy + 1.15);
       p.pourAlpha = 1;
       setPouring(true);
       const timer = window.setTimeout(() => setPouring(false), 620);
       return () => window.clearTimeout(timer);
     }
     if (delta < 0) {
-      p.tiltVel += (Math.random() > 0.5 ? 1 : -1) * 0.85;
-      p.waveEnergy = Math.min(1.2, p.waveEnergy + 0.55);
+      p.tiltVel += (Math.random() > 0.5 ? 1 : -1) * 0.9;
+      p.waveEnergy = Math.min(1.4, p.waveEnergy + 0.6);
     }
   }, [waterMl, fillRatio]);
 
-  // Gravity sensor subscription
+  // Always-on gravity sensor subscription (auto-starts immediately on Android/Desktop/non-permission browsers)
   useEffect(() => {
     if (iosNeedsTap) return;
     return subscribeGravityTilt(
       ({ tiltRad, impulse }) => {
-        physics.current.targetTilt = tiltRad;
-        if (Math.abs(impulse) > 0.04) {
-          physics.current.tiltVel += impulse * 1.4;
-          physics.current.waveEnergy = Math.min(1.5, physics.current.waveEnergy + Math.abs(impulse) * 0.9);
+        const p = physics.current;
+        const angleJump = tiltRad - p.targetTilt;
+        p.targetTilt = tiltRad;
+        if (Math.abs(impulse) > 0.025 || Math.abs(angleJump) > 0.015) {
+          p.tiltVel += impulse * 1.65 + angleJump * 1.8;
+          p.waveEnergy = Math.min(
+            1.8,
+            p.waveEnergy + Math.abs(impulse) * 1.1 + Math.abs(angleJump) * 1.4
+          );
         }
       },
       (active) => setSensorActive(active)
     );
   }, [iosNeedsTap]);
 
-  // 60fps spring-damped liquid & bubble animation loop
+  // Continuous 60fps spring-damped liquid & anti-gravity bubble physics loop
   useEffect(() => {
-    const reducedMotion =
-      typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    let rafId = 0;
+    let lastTime = performance.now();
 
     const applyFrame = (fill: number, tiltRad: number, phase: number, energy: number, pourAlpha: number) => {
       const clampedFill = Math.max(0, Math.min(1.03, fill));
-      const surfaceY = LIQUID_MAX_Y - clampedFill * (LIQUID_MAX_Y - LIQUID_MIN_Y);
-      const hasWater = clampedFill > 0.008;
-      // Suppress extreme tilt when empty or 100% topped out
-      const tiltScale = hasWater ? Math.sin(Math.min(1, clampedFill) * Math.PI * 0.85 + 0.15) : 0;
-      const slope = Math.tan(tiltRad) * 0.86 * tiltScale;
-      const amp = hasWater ? Math.min(6.4, 1.15 + energy * 3.3) : 0;
+      // Keep low-volume water (e.g. 250ml = 12.5%) clearly visible above the hemispherical bottom curve
+      const visualFill = clampedFill > 0 ? Math.min(1.03, 0.08 + clampedFill * 0.92) : 0;
+      const surfaceY = LIQUID_MAX_Y - visualFill * (LIQUID_MAX_Y - LIQUID_MIN_Y);
+      const hasWater = clampedFill > 0.005;
+
+      // Vivid true-horizontal tilt even at low fill; only taper slightly right at 100% rim
+      const topTaper = clampedFill > 0.92 ? Math.max(0.45, 1 - (clampedFill - 0.92) * 5) : 1;
+      const slope = hasWater ? Math.tan(tiltRad) * 1.12 * topTaper : 0;
+      const amp = hasWater ? Math.min(6.8, 1.2 + energy * 3.4) : 0;
 
       if (frontWaveRef.current) {
         frontWaveRef.current.setAttribute(
@@ -182,7 +193,7 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
       if (backWaveRef.current) {
         backWaveRef.current.setAttribute(
           'd',
-          hasWater ? buildWavePath(surfaceY, slope * 0.82, phase + 2.1, amp * 0.85, -1.6) : ''
+          hasWater ? buildWavePath(surfaceY, slope * 0.85, phase + 2.1, amp * 0.88, -1.7) : ''
         );
       }
       if (meniscusRef.current) {
@@ -207,20 +218,12 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
           el.setAttribute('opacity', '0');
           continue;
         }
-        el.setAttribute('cx', (b.x + Math.sin(phase * 1.4 + b.phase) * 2.2).toFixed(1));
+        el.setAttribute('cx', (b.x + Math.sin(phase * 1.4 + b.phase) * 2.1).toFixed(1));
         el.setAttribute('cy', b.y.toFixed(1));
         el.setAttribute('r', b.r.toFixed(1));
         el.setAttribute('opacity', (b.opacity * Math.min(1, (b.y - localSurfaceY) / 10)).toFixed(2));
       }
     };
-
-    if (reducedMotion) {
-      applyFrame(fillRatio, 0, 0, 0.15, 0);
-      return;
-    }
-
-    let rafId = 0;
-    let lastTime = performance.now();
 
     const step = (now: number) => {
       if (document.visibilityState === 'hidden') {
@@ -236,30 +239,33 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
 
       // Spring-damped fill height
       const fillForce = (p.targetFill - p.currentFill) * 28;
-      p.fillVel = (p.fillVel + fillForce * dt) * Math.exp(-6.5 * dt);
+      p.fillVel = (p.fillVel + fillForce * dt) * Math.exp(-6.2 * dt);
       p.currentFill += p.fillVel * dt;
 
-      // Spring-damped gravity slosh angle
-      const tiltForce = (p.targetTilt - p.currentTilt) * 34;
-      p.tiltVel = (p.tiltVel + tiltForce * dt) * Math.exp(-3.4 * dt);
+      // Responsive spring-damped gravity slosh angle
+      const tiltForce = (p.targetTilt - p.currentTilt) * 42;
+      p.tiltVel = (p.tiltVel + tiltForce * dt) * Math.exp(-3.1 * dt);
       p.currentTilt += p.tiltVel * dt;
 
-      // Wave energy decays smoothly to gentle ambient ripple
+      // Wave energy decays smoothly to living ambient ripple
       const sloshSpeed = Math.abs(p.tiltVel);
       p.waveEnergy = Math.max(
-        0.16,
-        Math.min(1.6, p.waveEnergy * Math.exp(-1.9 * dt) + sloshSpeed * dt * 1.15)
+        0.18,
+        Math.min(1.8, p.waveEnergy * Math.exp(-1.75 * dt) + sloshSpeed * dt * 1.25)
       );
-      p.phase += dt * (2.6 + p.waveEnergy * 2.4);
+      p.phase += dt * (2.8 + p.waveEnergy * 2.6);
       if (p.pourAlpha > 0) {
         p.pourAlpha = Math.max(0, p.pourAlpha - dt * 1.85);
       }
 
-      // Advance rising bubbles
-      const surfaceY = LIQUID_MAX_Y - Math.max(0, p.currentFill) * (LIQUID_MAX_Y - LIQUID_MIN_Y);
-      const speedBoost = 1 + p.waveEnergy * 1.3;
+      // Advance rising bubbles along anti-gravity direction
+      const visualFill = p.currentFill > 0 ? Math.min(1.03, 0.08 + p.currentFill * 0.92) : 0;
+      const surfaceY = LIQUID_MAX_Y - visualFill * (LIQUID_MAX_Y - LIQUID_MIN_Y);
+      const speedBoost = 1 + p.waveEnergy * 1.35;
+      const driftX = -Math.sin(p.currentTilt) * 14 * dt;
       for (const b of p.bubbles) {
         b.y -= b.speed * speedBoost * dt;
+        b.x = Math.max(TUBE_X + 6, Math.min(TUBE_X + TUBE_W - 6, b.x + driftX));
         if (b.y < surfaceY + 2) {
           b.y = TUBE_BOTTOM - 5 - Math.random() * 12;
           b.x = TUBE_X + 7 + Math.random() * (TUBE_W - 14);
@@ -272,12 +278,12 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
 
     rafId = window.requestAnimationFrame(step);
     return () => window.cancelAnimationFrame(rafId);
-  }, [fillRatio]);
+  }, []);
 
   const handlePointerDown = async (event: PointerEvent<HTMLButtonElement>) => {
     physics.current.dragLastX = event.clientX;
-    physics.current.tiltVel += (Math.random() > 0.5 ? 1 : -1) * 1.45;
-    physics.current.waveEnergy = Math.min(1.5, physics.current.waveEnergy + 0.85);
+    physics.current.tiltVel += (Math.random() > 0.5 ? 1 : -1) * 1.5;
+    physics.current.waveEnergy = Math.min(1.8, physics.current.waveEnergy + 0.9);
 
     if (iosNeedsTap) {
       const granted = await requestIOSMotionPermission();
@@ -290,8 +296,8 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
     if (physics.current.dragLastX == null || event.buttons === 0) return;
     const dx = event.clientX - physics.current.dragLastX;
     physics.current.dragLastX = event.clientX;
-    physics.current.tiltVel += Math.max(-0.9, Math.min(0.9, dx * 0.06));
-    physics.current.waveEnergy = Math.min(1.5, physics.current.waveEnergy + Math.abs(dx) * 0.025);
+    physics.current.tiltVel += Math.max(-0.95, Math.min(0.95, dx * 0.065));
+    physics.current.waveEnergy = Math.min(1.8, physics.current.waveEnergy + Math.abs(dx) * 0.03);
   };
 
   const handlePointerUp = () => {
@@ -308,8 +314,8 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
       onPointerLeave={handlePointerUp}
-      aria-label={`饮水实体试管，当前 ${waterMl} / ${goalMl} 毫升（${pct}%），点击或倾斜手机可晃动水面`}
-      title={sensorActive ? '重力感应已开启 · 倾斜手机可晃动水面' : '点击或左右滑动试管晃动水面'}
+      aria-label={`饮水实体试管，当前 ${waterMl} / ${goalMl} 毫升（${pct}%），倾斜手机可实时晃动水面`}
+      title={sensorActive ? '重力感应常开 · 倾斜手机可实时晃动水面' : '倾斜或轻滑试管晃动水面'}
       className="group relative flex shrink-0 flex-col items-center justify-center rounded-2xl p-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
     >
       <svg
@@ -317,7 +323,6 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
         className="h-[118px] w-[70px] overflow-visible drop-shadow-[0_10px_18px_rgba(14,165,233,0.18)] transition-transform duration-200 active:scale-[0.97]"
       >
         <defs>
-          {/* Inner test tube bore clip path */}
           <clipPath id={`bore-${uid}`}>
             <path
               d={`M ${TUBE_X + 2} ${TUBE_TOP + 2}
@@ -327,20 +332,17 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
             />
           </clipPath>
 
-          {/* Liquid front gradient */}
           <linearGradient id={`liq-front-${uid}`} x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor={goalReached ? '#34d399' : '#38bdf8'} stopOpacity="0.92" />
-            <stop offset="52%" stopColor={goalReached ? '#10b981' : '#0ea5e9'} stopOpacity="0.94" />
+            <stop offset="0%" stopColor={goalReached ? '#34d399' : '#38bdf8'} stopOpacity="0.93" />
+            <stop offset="52%" stopColor={goalReached ? '#10b981' : '#0ea5e9'} stopOpacity="0.95" />
             <stop offset="100%" stopColor={goalReached ? '#047857' : '#0369a1'} stopOpacity="0.98" />
           </linearGradient>
 
-          {/* Liquid back wave gradient */}
           <linearGradient id={`liq-back-${uid}`} x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor={goalReached ? '#6ee7b7' : '#7dd3fc'} stopOpacity="0.58" />
-            <stop offset="100%" stopColor={goalReached ? '#059669' : '#0284c7'} stopOpacity="0.72" />
+            <stop offset="0%" stopColor={goalReached ? '#6ee7b7' : '#7dd3fc'} stopOpacity="0.6" />
+            <stop offset="100%" stopColor={goalReached ? '#059669' : '#0284c7'} stopOpacity="0.74" />
           </linearGradient>
 
-          {/* Glass cylinder ambient tint */}
           <linearGradient id={`glass-body-${uid}`} x1="0%" y1="0%" x2="100%" y2="0%">
             <stop offset="0%" stopColor="#ffffff" stopOpacity="0.42" />
             <stop offset="20%" stopColor="#ffffff" stopOpacity="0.10" />
@@ -348,21 +350,18 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
             <stop offset="100%" stopColor="#ffffff" stopOpacity="0.34" />
           </linearGradient>
 
-          {/* Specular left glass reflection */}
           <linearGradient id={`glass-shine-${uid}`} x1="0%" y1="0%" x2="0%" y2="100%">
             <stop offset="0%" stopColor="#ffffff" stopOpacity="0.72" />
             <stop offset="65%" stopColor="#ffffff" stopOpacity="0.24" />
             <stop offset="100%" stopColor="#ffffff" stopOpacity="0.06" />
           </linearGradient>
 
-          {/* Pouring stream gradient */}
           <linearGradient id={`pour-${uid}`} x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor="#bae6fd" stopOpacity="0.9" />
+            <stop offset="0%" stopColor="#bae6fd" stopOpacity="0.92" />
             <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.35" />
           </linearGradient>
         </defs>
 
-        {/* Soft bottom shadow ellipse */}
         <ellipse
           cx={TUBE_CENTER_X}
           cy={TUBE_BOTTOM + 7}
@@ -371,7 +370,6 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
           fill={goalReached ? 'rgba(16,185,129,0.28)' : 'rgba(14,165,233,0.24)'}
         />
 
-        {/* Glass test tube back shell */}
         <path
           d={`M ${TUBE_X} ${TUBE_TOP}
               V ${TUBE_BOTTOM - TUBE_RADIUS}
@@ -380,9 +378,7 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
           fill={`url(#glass-body-${uid})`}
         />
 
-        {/* Dynamic sloshing water + rising bubbles clipped inside tube */}
         <g clipPath={`url(#bore-${uid})`}>
-          {/* Pouring splash stream when +250ml is tapped */}
           <line
             ref={pourStreamRef}
             x1={TUBE_CENTER_X}
@@ -395,22 +391,17 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
             opacity="0"
           />
 
-          {/* Back translucent wave */}
           <path ref={backWaveRef} fill={`url(#liq-back-${uid})`} />
-
-          {/* Front main liquid body */}
           <path ref={frontWaveRef} fill={`url(#liq-front-${uid})`} />
 
-          {/* Bright liquid surface meniscus rim */}
           <path
             ref={meniscusRef}
             fill="none"
-            stroke="rgba(255,255,255,0.75)"
-            strokeWidth="1.6"
+            stroke="rgba(255,255,255,0.78)"
+            strokeWidth="1.7"
             strokeLinecap="round"
           />
 
-          {/* Rising micro-bubbles */}
           {physics.current.bubbles.map((_, i) => (
             <circle
               key={i}
@@ -426,7 +417,6 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
           ))}
         </g>
 
-        {/* Etched lab graduation ticks (25%, 50%, 75%, 100%) */}
         {[0.25, 0.5, 0.75, 1].map((mark) => {
           const y = LIQUID_MAX_Y - mark * (LIQUID_MAX_Y - LIQUID_MIN_Y);
           const isHalfOrFull = mark === 0.5 || mark === 1;
@@ -445,7 +435,6 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
           );
         })}
 
-        {/* Left glass specular highlight bar */}
         <path
           d={`M ${TUBE_X + 6.5} ${TUBE_TOP + 8}
               V ${TUBE_BOTTOM - TUBE_RADIUS - 2}
@@ -456,7 +445,6 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
           strokeLinecap="round"
         />
 
-        {/* Right subtle specular edge */}
         <line
           x1={TUBE_X + TUBE_W - 5.5}
           y1={TUBE_TOP + 12}
@@ -467,7 +455,6 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
           strokeLinecap="round"
         />
 
-        {/* Crisp glass outer wall contour */}
         <path
           d={`M ${TUBE_X} ${TUBE_TOP}
               V ${TUBE_BOTTOM - TUBE_RADIUS}
@@ -480,7 +467,6 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
           strokeLinecap="round"
         />
 
-        {/* Flared borosilicate test tube lip at top */}
         <rect
           x={TUBE_X - 4.5}
           y={TUBE_TOP - 5}
@@ -503,7 +489,6 @@ export function WaterTestTube({ waterMl, goalMl, onTapTube }: WaterTestTubeProps
         />
       </svg>
 
-      {/* Subtle status micro-tag under tube */}
       <span className="mt-0.5 text-[10px] font-bold tabular-nums text-[var(--accent-text)]">
         {pct}%{sensorActive ? ' · 重力' : iosNeedsTap ? ' · 点开重力' : ''}
       </span>

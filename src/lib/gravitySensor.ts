@@ -1,14 +1,14 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 
 export interface GravityReading {
-  /** Normalized tilt angle in radians: negative = tilted left, positive = tilted right */
+  /** Normalized tilt angle in radians: negative = tilted right (water climbs right wall), positive = tilted left */
   tiltRad: number;
   /** Lateral acceleration / shake impulse */
   impulse: number;
 }
 
 interface GravitySensorPlugin {
-  start(): Promise<{ started: boolean }>;
+  start(): Promise<{ started: boolean; hasReading?: boolean; gx?: number; gy?: number; gz?: number }>;
   stop(): Promise<{ stopped: boolean }>;
   addListener(
     eventName: 'gravity',
@@ -18,7 +18,7 @@ interface GravitySensorPlugin {
 
 const NativeGravity = registerPlugin<GravitySensorPlugin>('GravitySensor');
 
-const MAX_TILT_RAD = (46 * Math.PI) / 180;
+const MAX_TILT_RAD = (54 * Math.PI) / 180;
 
 function clampTilt(rad: number): number {
   return Math.max(-MAX_TILT_RAD, Math.min(MAX_TILT_RAD, rad));
@@ -26,6 +26,7 @@ function clampTilt(rad: number): number {
 
 export function needsIOSMotionPermission(): boolean {
   if (typeof window === 'undefined') return false;
+  if (Capacitor.getPlatform() === 'android' || /Android/i.test(navigator.userAgent)) return false;
   const dm = window.DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> } | undefined;
   const doEv = window.DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> } | undefined;
   return typeof dm?.requestPermission === 'function' || typeof doEv?.requestPermission === 'function';
@@ -50,52 +51,75 @@ export async function requestIOSMotionPermission(): Promise<boolean> {
   }
 }
 
-/**
- * Subscribe to real-time device gravity tilt:
- * - On Android Capacitor: uses native GravitySensorPlugin (TYPE_GRAVITY / TYPE_ACCELEROMETER, zero permissions)
- * - On Web / iOS: uses DeviceMotionEvent / DeviceOrientationEvent
- */
-export function subscribeGravityTilt(
-  onReading: (reading: GravityReading) => void,
-  onActive?: (active: boolean) => void
-): () => void {
-  let disposed = false;
-  let activeNotified = false;
-  let prevGx = 0;
-  let hasPrev = false;
+// Singleton shared stream: stays warm across tab switches (Android pauses automatically in handleOnPause)
+type Listener = (reading: GravityReading) => void;
+type ActiveListener = (active: boolean) => void;
 
-  const markActive = () => {
-    if (!activeNotified) {
-      activeNotified = true;
-      onActive?.(true);
-    }
-  };
+const readingListeners = new Set<Listener>();
+const activeListeners = new Set<ActiveListener>();
 
-  const emitFromGravityVector = (gx: number, gy: number) => {
-    if (disposed) return;
-    // In portrait mode on Android, holding upright has gy ~ +9.8, tilting right makes gx < 0.
-    // Liquid surface aligns horizontally with earth gravity, so tilting phone right rotates water counter-clockwise (+angle in SVG when inverted).
-    const magnitude = Math.hypot(gx, gy);
-    if (magnitude < 0.85) return; // Phone is nearly flat on a table — gently hold upright level
-    const rawAngle = Math.atan2(gx, Math.max(1.8, Math.abs(gy)));
-    const deltaGx = hasPrev ? gx - prevGx : 0;
-    prevGx = gx;
-    hasPrev = true;
-    // Clamp sudden spikes
-    const impulse = Math.max(-0.65, Math.min(0.65, deltaGx * 0.055));
-    markActive();
-    onReading({ tiltRad: clampTilt(rawAngle), impulse });
-  };
+let engineStarted = false;
+let sensorIsActive = false;
+let latestReading: GravityReading | null = null;
+let smoothedGx = 0;
+let smoothedGy = 9.8;
+let hasSmoothed = false;
+let prevGx = 0;
+let hasPrev = false;
+let receivedNative = false;
+let receivedMotion = false;
+let nativeHandle: PluginListenerHandle | undefined;
 
-  let receivedNative = false;
-  let receivedMotion = false;
+function notifyActive() {
+  if (!sensorIsActive) {
+    sensorIsActive = true;
+    activeListeners.forEach((cb) => cb(true));
+  }
+}
+
+function pushReading(reading: GravityReading) {
+  latestReading = reading;
+  notifyActive();
+  readingListeners.forEach((cb) => cb(reading));
+}
+
+function emitFromGravityVector(gx: number, gy: number) {
+  if (!Number.isFinite(gx) || !Number.isFinite(gy)) return;
+
+  // Low-pass separate gravity component from sharp hand-shake impulse
+  if (!hasSmoothed) {
+    smoothedGx = gx;
+    smoothedGy = gy;
+    hasSmoothed = true;
+  } else {
+    smoothedGx += (gx - smoothedGx) * 0.28;
+    smoothedGy += (gy - smoothedGy) * 0.28;
+  }
+
+  const deltaGx = hasPrev ? gx - prevGx : 0;
+  prevGx = gx;
+  hasPrev = true;
+
+  // Even when phone is held nearly flat in bed, lateral tilt still produces clear gx
+  const planarMag = Math.hypot(smoothedGx, smoothedGy);
+  const rawAngle = planarMag < 0.45
+    ? 0
+    : Math.atan2(smoothedGx, Math.max(1.4, Math.abs(smoothedGy)));
+
+  // Combine both sharp acceleration spike and tilt velocity into fluid slosh impulse
+  const impulse = Math.max(-0.9, Math.min(0.9, deltaGx * 0.095));
+  pushReading({ tiltRad: clampTilt(rawAngle), impulse });
+}
+
+function startSharedEngine() {
+  if (engineStarted || typeof window === 'undefined') return;
+  engineStarted = true;
 
   const handleMotion = (event: DeviceMotionEvent) => {
     if (receivedNative) return;
     const acc = event.accelerationIncludingGravity;
     if (!acc || acc.x == null || acc.y == null) return;
     receivedMotion = true;
-    // iOS Safari accelerationIncludingGravity has opposite sign to Android Chrome
     const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
     const gx = isIOS ? -acc.x : acc.x;
     const gy = isIOS ? -acc.y : acc.y;
@@ -109,44 +133,75 @@ export function subscribeGravityTilt(
     const delta = hasPrev ? rad - prevGx : 0;
     prevGx = rad;
     hasPrev = true;
-    markActive();
-    onReading({ tiltRad: rad, impulse: Math.max(-0.5, Math.min(0.5, delta * 0.65)) });
+    pushReading({ tiltRad: rad, impulse: Math.max(-0.7, Math.min(0.7, delta * 0.85)) });
   };
 
-  // Always attach browser motion/orientation fallback so gravity stays active across APK, PWA, and WebView
-  if (typeof window !== 'undefined') {
-    window.addEventListener('devicemotion', handleMotion, true);
-    window.addEventListener('deviceorientation', handleOrientation, true);
-  }
+  window.addEventListener('devicemotion', handleMotion, true);
+  window.addEventListener('deviceorientation', handleOrientation, true);
 
-  let listenerHandle: PluginListenerHandle | undefined;
-  let startedNative = false;
-  if (Capacitor.getPlatform() === 'android' && Capacitor.isPluginAvailable('GravitySensor')) {
-    startedNative = true;
-    void (async () => {
+  if (Capacitor.getPlatform() === 'android') {
+    const bootNative = async () => {
       try {
-        listenerHandle = await NativeGravity.addListener('gravity', ({ gx, gy }) => {
-          receivedNative = true;
-          emitFromGravityVector(gx, gy);
-        });
-        if (disposed) {
-          await listenerHandle.remove();
-          return;
+        if (!nativeHandle) {
+          nativeHandle = await NativeGravity.addListener('gravity', ({ gx, gy }) => {
+            receivedNative = true;
+            emitFromGravityVector(gx, gy);
+          });
         }
-        await NativeGravity.start();
+        const res = await NativeGravity.start();
+        if (res?.hasReading && typeof res.gx === 'number' && typeof res.gy === 'number') {
+          receivedNative = true;
+          emitFromGravityVector(res.gx, res.gy);
+        }
       } catch {
         // Browser listeners remain active as fallback
       }
-    })();
+    };
+    void bootNative();
+
+    // Ensure sensor restarts cleanly whenever WebView returns to foreground
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        void NativeGravity.start().catch(() => {});
+      }
+    });
+  }
+}
+
+export function getLatestGravityReading(): GravityReading | null {
+  return latestReading;
+}
+
+/**
+ * Subscribe to the always-on shared gravity stream.
+ * Immediately replays the latest gravity angle on mount so switching tabs animates on frame 1.
+ */
+export function subscribeGravityTilt(
+  onReading: (reading: GravityReading) => void,
+  onActive?: (active: boolean) => void
+): () => void {
+  startSharedEngine();
+  readingListeners.add(onReading);
+  if (onActive) {
+    activeListeners.add(onActive);
+    if (sensorIsActive) onActive(true);
+  }
+  if (latestReading) {
+    onReading(latestReading);
+  }
+
+  // Re-nudge Android native sensor on mount in case it hadn't started yet
+  if (Capacitor.getPlatform() === 'android') {
+    void NativeGravity.start().then((res) => {
+      if (res?.hasReading && typeof res.gx === 'number' && typeof res.gy === 'number') {
+        receivedNative = true;
+        emitFromGravityVector(res.gx, res.gy);
+      }
+    }).catch(() => {});
   }
 
   return () => {
-    disposed = true;
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('devicemotion', handleMotion, true);
-      window.removeEventListener('deviceorientation', handleOrientation, true);
-    }
-    if (listenerHandle) void listenerHandle.remove();
-    if (startedNative) void NativeGravity.stop().catch(() => {});
+    readingListeners.delete(onReading);
+    if (onActive) activeListeners.delete(onActive);
   };
 }
