@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { Capacitor } from '@capacitor/core';
-import { ArrowUp, AudioLines, Check, Keyboard, LoaderCircle, Mic, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowUp, AudioLines, Check, History, Keyboard, LoaderCircle, Mic, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
 import { chatWithAssistant, type AssistantAction, type ChatMessage } from '../lib/aiChat';
-import { uid } from '../lib/time';
+import { CHAT_HISTORY_DAY_LIMIT, CHAT_MESSAGES_PER_DAY, loadChatHistories, saveChatHistory } from '../lib/storage';
+import { dateDaysFrom, uid } from '../lib/time';
 import {
   canTranscribeAudio, cancelAudioRecording, getMicStatus, isSpeechRecognitionAvailable,
   isSystemSpeechBlocked, markSystemSpeechBlocked, startAudioRecording, startVoiceInput,
@@ -30,6 +31,7 @@ const starters = [
   '我现在还能喝咖啡或茶吗？',
   '把计划入睡改成1点半',
   '今天剩下的安排怎么调更轻松？',
+  '今晚太晚了，剩下的帮我移到明天',
   '刚喝了一杯水，帮我记一下',
 ];
 
@@ -42,25 +44,42 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : '刚才的操作没有完成，请重试。';
 }
 
-export function AIChatSheet({ open, onClose, onOpenAudioSettings, model, getContext, executeActions }: {
+interface AIChatSheetProps {
   open: boolean;
   onClose: () => void;
   onOpenAudioSettings?: () => void;
   model: string;
+  planDate: string;
   getContext: () => Context;
   executeActions: (actions: AssistantAction[], planDate: string) => Execution;
-}) {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+}
+
+export function AIChatSheet({ reloadNonce, ...props }: AIChatSheetProps & { reloadNonce?: number }) {
+  return <ChatSession key={reloadNonce} {...props} />;
+}
+
+function ChatSession({ open, onClose, onOpenAudioSettings, model, planDate, getContext, executeActions }: AIChatSheetProps) {
+  const [histories, setHistories] = useState(loadChatHistories);
+  const historiesRef = useRef(histories);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [viewingDate, setViewingDate] = useState<string | null>(null);
+  const [clearDate, setClearDate] = useState<string | null>(null);
+  const displayedDate = viewingDate ?? planDate;
+  const messages = histories[displayedDate];
+  const historyDates = Object.keys(histories).sort().reverse().slice(0, CHAT_HISTORY_DAY_LIMIT)
+    .filter((date) => date !== planDate);
+  const yesterday = dateDaysFrom(planDate, -1);
   const [draft, setDraft] = useState('');
-  const [mode, setMode] = useState<'voice' | 'keyboard'>('voice');
-  const [pending, setPending] = useState(false);
+  const [mode, setMode] = useState<'voice' | 'keyboard'>('keyboard');
+  const [pendingDate, setPendingDate] = useState<string>();
+  const pending = pendingDate !== undefined;
   const [phase, setPhase] = useState<Phase>('idle');
   const [cancelZone, setCancelZone] = useState(false);
   const [partial, setPartial] = useState('');
   const [elapsed, setElapsed] = useState(0);
   const [tip, setTip] = useState('');
   const [micPermissionGranted, setMicPermissionGranted] = useState(false);
-  const [undo, setUndo] = useState<{ messageId: string; run: () => string }>();
+  const [undo, setUndo] = useState<{ date: string; messageId: string; run: () => string }>();
   const [viewport, setViewport] = useState<{ bottom: number; height?: number }>({ bottom: 0 });
 
   const dialog = useRef<HTMLDialogElement>(null);
@@ -70,8 +89,35 @@ export function AIChatSheet({ open, onClose, onOpenAudioSettings, model, getCont
   const micBusy = useRef(false);
   const speechAvailable = useRef<boolean | undefined>(undefined);
   const sending = useRef(false);
-  const live = useRef({ getContext, executeActions, messages });
-  live.current = { getContext, executeActions, messages };
+  const mounted = useRef(false);
+  const live = useRef({ getContext, executeActions, planDate, viewingDate });
+  live.current = { getContext, executeActions, planDate, viewingDate };
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  useLayoutEffect(() => {
+    const stored = loadChatHistories();
+    historiesRef.current = stored;
+    setHistories(stored);
+    setViewingDate(null);
+    setClearDate(null);
+    setDraft('');
+    setTip('');
+    cancelHold();
+  }, [planDate]);
+
+  function updateHistory(date: string, update: (messages: ChatMessage[]) => ChatMessage[]) {
+    const next = { ...historiesRef.current };
+    const entries = update(next[date] ?? []).slice(-CHAT_MESSAGES_PER_DAY);
+    if (entries.length) next[date] = entries;
+    else delete next[date];
+    saveChatHistory(date, entries);
+    historiesRef.current = next;
+    setHistories(next);
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -95,7 +141,12 @@ export function AIChatSheet({ open, onClose, onOpenAudioSettings, model, getCont
     document.addEventListener('visibilitychange', onVisibility);
     let closed = false;
     setTip('');
-    if (!canTranscribeAudio(live.current.getContext().aiConfig)) {
+    setClearDate(null);
+    const currentConfig = live.current.getContext().aiConfig;
+    const voiceEnabled = Boolean(currentConfig.voiceInputEnabled) && canTranscribeAudio(currentConfig);
+    if (!voiceEnabled) {
+      setMode('keyboard');
+    } else if (!canTranscribeAudio(currentConfig)) {
       setMicPermissionGranted(false);
       if (isSystemSpeechBlocked() || speechAvailable.current === false) setMode('keyboard');
       void getMicStatus().catch(async () => ({
@@ -124,7 +175,7 @@ export function AIChatSheet({ open, onClose, onOpenAudioSettings, model, getCont
       block: 'nearest',
       behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
     });
-  }, [messages, pending, open, viewport.height]);
+  }, [displayedDate, messages, pendingDate, open, viewport.height]);
 
   useEffect(() => {
     if (phase !== 'recording') return;
@@ -163,33 +214,44 @@ export function AIChatSheet({ open, onClose, onOpenAudioSettings, model, getCont
 
   async function send(value: string) {
     const text = value.trim();
-    if (!text || sending.current) return;
-    sending.current = true;
-    const history = live.current.messages;
+    if (!text || sending.current || live.current.viewingDate || !mounted.current) return;
     const context = live.current.getContext();
-    setMessages((previous) => [...previous, message('user', text)]);
+    const date = context.planDate;
+    if (date !== live.current.planDate) {
+      setDraft(text);
+      setMode('keyboard');
+      setTip('节律日正在切换，请稍后发送。');
+      return;
+    }
+    sending.current = true;
+    const history = historiesRef.current[date] ?? [];
+    updateHistory(date, (previous) => [...previous, message('user', text)]);
     setDraft('');
     setTip('');
-    setPending(true);
+    setClearDate(null);
+    setPendingDate(date);
     try {
       const { reply, actions } = await chatWithAssistant({ ...context, history, userMessage: text });
+      if (!mounted.current) return;
       const result = actions.length ? live.current.executeActions(actions, context.planDate) : undefined;
       const replyText = [reply, ...(result?.failures ?? [])].join('\n');
       const assistantMessage = { ...message('assistant', replyText), actionsApplied: result?.applied };
-      if (result?.undo) setUndo({ messageId: assistantMessage.id, run: result.undo });
-      setMessages((previous) => [...previous, assistantMessage]);
+      if (result?.undo) setUndo({ date, messageId: assistantMessage.id, run: result.undo });
+      updateHistory(date, (previous) => [...previous, assistantMessage]);
     } catch (error) {
-      setTip(errorText(error));
-      setDraft(text);
-      setMode('keyboard');
+      if (mounted.current && live.current.planDate === date) {
+        setTip(errorText(error));
+        setDraft(text);
+        setMode('keyboard');
+      }
     } finally {
       sending.current = false;
-      setPending(false);
+      if (mounted.current) setPendingDate(undefined);
     }
   }
 
   async function beginHold(pointerId: number, startY: number) {
-    if (hold.current || sending.current || micBusy.current) return;
+    if (live.current.viewingDate || hold.current || sending.current || micBusy.current) return;
     const config = live.current.getContext().aiConfig;
     const audioAvailable = canTranscribeAudio(config);
     if (!audioAvailable && (isSystemSpeechBlocked() || speechAvailable.current === false)) {
@@ -327,15 +389,35 @@ export function AIChatSheet({ open, onClose, onOpenAudioSettings, model, getCont
   }
 
   function undoLast() {
-    if (!undo) return;
+    if (!undo || viewingDate || undo.date !== planDate) return;
     const result = undo.run();
-    setMessages((previous) => previous.map((entry) => entry.id === undo.messageId
+    updateHistory(planDate, (previous) => previous.map((entry) => entry.id === undo.messageId
       ? { ...entry, actionsApplied: undefined, content: entry.content + '\n' + result }
       : entry));
     setUndo(undefined);
   }
 
+  function viewDate(date: string | null) {
+    setViewingDate(date);
+    setClearDate(null);
+  }
+
+  function confirmClear() {
+    if (clearDate !== displayedDate || pendingDate === clearDate || phase !== 'idle') return;
+    updateHistory(clearDate, () => []);
+    if (undo?.date === clearDate) setUndo(undefined);
+    if (viewingDate) viewDate(null);
+    else {
+      setClearDate(null);
+      setDraft('');
+      setTip('');
+    }
+  }
+
   if (!open) return null;
+  const activeConfig = getContext().aiConfig;
+  const voiceButtonEnabled = Boolean(activeConfig.voiceInputEnabled) && canTranscribeAudio(activeConfig);
+  const effectiveMode = voiceButtonEnabled ? mode : 'keyboard';
   const recording = phase === 'recording' || phase === 'listening';
   const busy = pending || phase !== 'idle';
   const voiceLabel = cancelZone ? '松手取消'
@@ -366,9 +448,17 @@ export function AIChatSheet({ open, onClose, onOpenAudioSettings, model, getCont
           <h2 id="assistant-title" className="font-bold tracking-tight">AI 随身助手</h2>
           <span className="liquid-chip mt-0.5 inline-block max-w-full truncate rounded-full px-2 py-0.5 align-top text-[10px] font-semibold text-[var(--accent-text)]">{model}</span>
         </div>
+        {historyDates.length > 0 && (
+          <button type="button" className="liquid-btn grid h-10 w-10 shrink-0 place-items-center rounded-full disabled:opacity-40"
+            title="往日聊天记录" aria-label="往日聊天记录" aria-expanded={historyOpen} disabled={phase !== 'idle'}
+            onClick={() => setHistoryOpen((previous) => !previous)}>
+            <History aria-hidden="true" className="h-4 w-4" />
+          </button>
+        )}
         <button type="button" className="liquid-btn grid h-10 w-10 shrink-0 place-items-center rounded-full disabled:opacity-40"
-          title="清空聊天" aria-label="清空聊天" disabled={busy || !messages.length}
-          onClick={() => { setMessages([]); setUndo(undefined); setDraft(''); setTip(''); }}
+          title="清空聊天" aria-label="清空聊天"
+          disabled={phase !== 'idle' || pendingDate === displayedDate || !messages?.length}
+          onClick={() => setClearDate(displayedDate)}
         >
           <Trash2 className="h-4 w-4" />
         </button>
@@ -379,8 +469,40 @@ export function AIChatSheet({ open, onClose, onOpenAudioSettings, model, getCont
         </button>
       </header>
 
+      {historyOpen && historyDates.length > 0 && (
+        <nav className="flex shrink-0 gap-1.5 overflow-x-auto px-4 py-2" aria-label="按节律日查看聊天记录">
+          <button type="button" aria-pressed={!viewingDate} disabled={phase !== 'idle'} onClick={() => viewDate(null)}
+            className="liquid-btn min-h-9 shrink-0 rounded-full px-3 text-xs font-semibold">回到今日</button>
+          {historyDates.map((date) => (
+            <button type="button" key={date} title={date} aria-pressed={viewingDate === date} disabled={phase !== 'idle'}
+              onClick={() => viewDate(date)}
+              className={(viewingDate === date ? 'liquid-chip-active' : 'liquid-btn') + ' min-h-9 shrink-0 rounded-full px-3 text-xs font-semibold'}>
+              {date === yesterday ? '昨天 ' : ''}{date.slice(5)}
+            </button>
+          ))}
+        </nav>
+      )}
+      {viewingDate && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-[var(--border)] px-4 py-1 text-xs text-[var(--text-secondary)]">
+          <span>正在查看 {viewingDate} 的历史对话</span>
+          <button type="button" className="min-h-9 font-semibold text-[var(--accent-text)]" onClick={() => viewDate(null)}>
+            回到今日
+          </button>
+        </div>
+      )}
+      {clearDate === displayedDate && (
+        <div role="group" aria-label="确认清空聊天"
+          className="liquid-card mx-3 mt-2 flex shrink-0 flex-wrap items-center gap-x-2 rounded-xl px-3 py-1 text-xs">
+          <span className="flex-1">{viewingDate ? '确定清空 ' + viewingDate + ' 的聊天记录？' : '确定清空今日聊天记录？'}</span>
+          <button type="button" className="liquid-btn-soft min-h-9 rounded-full px-3 font-semibold" onClick={confirmClear}>
+            确认清空
+          </button>
+          <button type="button" className="min-h-9 px-1 font-semibold" onClick={() => setClearDate(null)}>取消</button>
+        </div>
+      )}
+
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4" role="log" aria-label="聊天记录">
-        {messages.length === 0 && (
+        {!messages?.length && !viewingDate && (
           <div className="mx-auto flex min-h-full max-w-sm flex-col justify-center gap-5 py-5">
             <div>
               <h3 className="text-[1.55rem] font-bold leading-tight tracking-tight">今天想聊点什么？</h3>
@@ -397,7 +519,7 @@ export function AIChatSheet({ open, onClose, onOpenAudioSettings, model, getCont
           </div>
         )}
         <div className="space-y-3">
-          {messages.map((entry) => (
+          {messages?.map((entry) => (
             <div key={entry.id} className={'flex ' + (entry.role === 'user' ? 'justify-end' : 'justify-start')}>
               <div className={'max-w-[90%] rounded-[22px] px-3.5 py-2.5 text-sm leading-relaxed ' +
                 (entry.role === 'user' ? 'liquid-btn-soft rounded-br-md' : 'liquid-card rounded-bl-md')}>
@@ -411,7 +533,7 @@ export function AIChatSheet({ open, onClose, onOpenAudioSettings, model, getCont
                     ))}
                   </ul>
                 )}
-                {undo?.messageId === entry.id && (
+                {!viewingDate && undo?.date === planDate && undo.messageId === entry.id && (
                   <button type="button" disabled={busy} className="mt-2 inline-flex min-h-8 items-center gap-1.5 text-xs font-semibold text-[var(--accent-text)] disabled:opacity-40"
                     onClick={undoLast}>
                     <RotateCcw className="h-3.5 w-3.5" />撤销刚才修改
@@ -420,7 +542,7 @@ export function AIChatSheet({ open, onClose, onOpenAudioSettings, model, getCont
               </div>
             </div>
           ))}
-          {pending && (
+          {!viewingDate && pendingDate === planDate && (
             <div className="liquid-card inline-flex items-center gap-2 rounded-2xl px-3.5 py-2.5 text-xs text-[var(--text-secondary)]" role="status">
               <LoaderCircle className="h-3.5 w-3.5 animate-spin" />正在回复…
             </div>
@@ -429,7 +551,7 @@ export function AIChatSheet({ open, onClose, onOpenAudioSettings, model, getCont
         </div>
       </div>
 
-      <footer className="pb-safe shrink-0 border-t border-[var(--border)] px-3 pt-2">
+      {!viewingDate && <footer className="pb-safe shrink-0 border-t border-[var(--border)] px-3 pt-2">
         {tip === AUDIO_SETUP_GUIDANCE ? (
           <div className="liquid-card mb-2 rounded-xl px-3 py-2 text-xs text-[var(--text-secondary)]">
             <div role="status">
@@ -459,12 +581,14 @@ export function AIChatSheet({ open, onClose, onOpenAudioSettings, model, getCont
           </div>
         )}
         <div className="flex items-center gap-2">
-          <button type="button" aria-label={mode === 'voice' ? '切换到键盘模式' : '切换到语音模式'}
-            title={mode === 'voice' ? '键盘模式' : '语音模式'} onClick={switchMode} disabled={busy}
-            className="liquid-btn grid h-12 w-12 shrink-0 place-items-center rounded-full disabled:opacity-45">
-            {mode === 'voice' ? <Keyboard className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
-          </button>
-          {mode === 'voice' ? (
+          {voiceButtonEnabled && (
+            <button type="button" aria-label={effectiveMode === 'voice' ? '切换到键盘模式' : '切换到语音模式'}
+              title={effectiveMode === 'voice' ? '键盘模式' : '语音模式'} onClick={switchMode} disabled={busy}
+              className="liquid-btn grid h-12 w-12 shrink-0 place-items-center rounded-full disabled:opacity-45">
+              {effectiveMode === 'voice' ? <Keyboard className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+            </button>
+          )}
+          {effectiveMode === 'voice' ? (
             <button type="button" aria-label="按住说话" aria-pressed={recording} disabled={pending || phase === 'transcribing'}
               className={'ai-hold-bar flex min-h-12 flex-1 touch-none select-none items-center justify-center gap-2 rounded-full px-2 py-3 text-sm font-bold disabled:opacity-55 ' +
                 (cancelZone ? 'ai-hold-cancel' : recording ? 'liquid-btn-primary' : 'liquid-btn')}
@@ -500,7 +624,7 @@ export function AIChatSheet({ open, onClose, onOpenAudioSettings, model, getCont
             </form>
           )}
         </div>
-      </footer>
+      </footer>}
     </dialog>,
     document.body,
   );

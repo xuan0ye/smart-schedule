@@ -17,6 +17,7 @@ for (const javaFile of [
   'ScheduleWidgetPlugin.java',
   'WeatherLocationPlugin.java',
   'VoiceInputPlugin.java',
+  'GravitySensorPlugin.java',
   'TodayScheduleWidget.java',
   'OngoingScheduleHelper.java',
 ]) {
@@ -99,6 +100,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ScheduleWidgetPlugin.class);
         registerPlugin(WeatherLocationPlugin.class);
         registerPlugin(VoiceInputPlugin.class);
+        registerPlugin(GravitySensorPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

@@ -1,7 +1,7 @@
 import type { AIConfig, DayPlan, ScheduleItem } from '../types/schedule';
 import type { AssistantAction } from './aiChat';
-import { rescheduleRemainingCircadian, snoozeScheduleItem } from './circadian';
-import { computeCaffeineCutoff, formatCircadianClock, getCircadianDayCutoffMinutes, minutesToTime, sortScheduleItems, toPlanMinutes, uid } from './time';
+import { carryUnfinishedToTomorrow, getDefaultCarryoverIds, rescheduleRemainingCircadian, snoozeScheduleItem } from './circadian';
+import { computeCaffeineCutoff, dateDaysFrom, formatCircadianClock, getCircadianDayCutoffMinutes, minutesToTime, sortScheduleItems, toPlanMinutes, uid } from './time';
 
 type TargetedAction = Extract<AssistantAction, { taskId?: string; titleMatch?: string }>;
 
@@ -18,9 +18,11 @@ function findTask(items: ScheduleItem[], { taskId, titleMatch }: TargetedAction)
 
 export function applyAssistantActions(
   actions: AssistantAction[], initialPlan: DayPlan | undefined, nowPlanMinutes: number, timestamp: string,
-  caffeineCutoffHoursBeforeBed = 8
+  caffeineCutoffHoursBeforeBed = 8, getTomorrowPlan?: () => DayPlan
 ) {
   let plan = initialPlan;
+  let tomorrowPlan: DayPlan | undefined;
+  let windDownChanged = false;
   let waterMl = 0;
   let targetBedTime: string | undefined;
   const applied: string[] = [];
@@ -44,6 +46,30 @@ export function applyAssistantActions(
     }
     if (!plan) {
       failures.push('当前暂无日程可修改。');
+      continue;
+    }
+    if (action.type === 'carry_over_tomorrow') {
+      const tomorrow = tomorrowPlan ?? getTomorrowPlan?.();
+      if (!tomorrow) {
+        failures.push('当前无法准备明日日程。');
+        continue;
+      }
+      const result = carryUnfinishedToTomorrow({
+        todayPlan: plan,
+        tomorrowPlan: tomorrow,
+        carryIds: getDefaultCarryoverIds(plan, tomorrow),
+        skipRemainingUnfinished: true,
+        timestamp,
+      });
+      if (result.todayPlan === plan) {
+        failures.push('暂无可收尾的未完成事项。');
+        continue;
+      }
+      windDownChanged = true;
+      plan = result.todayPlan;
+      if (result.tomorrowPlan !== tomorrow) tomorrowPlan = result.tomorrowPlan;
+      if (result.carriedCount) applied.push('已将 ' + result.carriedCount + ' 项移至明日续做');
+      else applied.push(result.skippedCount ? '已收尾跳过今晚剩余事项' : '已收尾，所选事项已在明日续做');
       continue;
     }
     if (action.type === 'reschedule_remaining') {
@@ -118,7 +144,24 @@ export function applyAssistantActions(
     plan = { ...plan, items: sortScheduleItems(items, wakeTime), updatedAt: timestamp };
     applied.push(badge);
   }
-  return { plan, waterMl, targetBedTime, applied, failures: [...new Set(failures)] };
+  return { plan, tomorrowPlan, windDownChanged, waterMl, targetBedTime, applied, failures: [...new Set(failures)] };
+}
+
+export function restoreWindDownPlans(
+  plans: Record<string, DayPlan>, beforeToday: DayPlan, afterToday: DayPlan,
+  beforeTomorrow: DayPlan | undefined, afterTomorrow: DayPlan | undefined,
+): Record<string, DayPlan> {
+  const date = beforeToday.date;
+  const tomorrowDate = dateDaysFrom(date, 1);
+  const changedTomorrow = beforeTomorrow !== afterTomorrow;
+  // Restore the two days together so a later edit cannot leave a task duplicated or lost.
+  if (plans[date] !== afterToday || (changedTomorrow && plans[tomorrowDate] !== afterTomorrow)) return plans;
+  const restored = { ...plans, [date]: beforeToday };
+  if (changedTomorrow) {
+    if (beforeTomorrow) restored[tomorrowDate] = beforeTomorrow;
+    else delete restored[tomorrowDate];
+  }
+  return restored;
 }
 
 export function undoAssistantBedtimeConfig(

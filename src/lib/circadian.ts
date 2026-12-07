@@ -16,7 +16,6 @@ import {
   getPlanDayEndMinutes,
   getTodayDateStr,
   minutesToTime,
-  roundToFiveMinutes,
   sortScheduleItems,
   toPlanMinutes,
   toPlanRange,
@@ -112,13 +111,13 @@ function findAvailableStart(
   minStart: number,
   maxEnd: number,
   occupied: TimeSlot[],
-  buffer = 5
+  buffer = 5,
+  step = 5
 ): number | null {
-  const step = 5;
   const firstStart = Math.ceil(minStart / step) * step;
   const lastStart = Math.floor((maxEnd - duration) / step) * step;
   if (firstStart > lastStart) return null;
-  const clampedDesired = clampMinutes(roundToFiveMinutes(desiredStart), firstStart, lastStart);
+  const clampedDesired = clampMinutes(Math.round(desiredStart / step) * step, firstStart, lastStart);
 
   // Search forward from desiredStart first
   for (let start = clampedDesired; start + duration <= maxEnd; start += step) {
@@ -368,6 +367,105 @@ export function generateCircadianPlan(params: {
     generatedBy: 'circadian',
     updatedAt: new Date().toISOString(),
     items: sortScheduleItems(items, wakeTime),
+  };
+}
+
+export function isUnfinishedItem(item: ScheduleItem): boolean {
+  return item.status === 'pending' || item.status === 'in_progress';
+}
+
+const dailyHabitCategories = new Set<TaskCategory>(['routine', 'caffeine', 'tea', 'meal', 'rest']);
+const carryPrefix = '昨日续做 · ';
+const carrySuffix = '（已移至明日续做）';
+
+function normalizeTitle(title: string): string {
+  return title.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function getDefaultCarryoverIds(todayPlan: DayPlan, tomorrowPlan?: DayPlan): string[] {
+  const tomorrowHabits = tomorrowPlan?.items.filter((item) => dailyHabitCategories.has(item.category)) ?? [];
+  const titles = new Set(tomorrowHabits.map((item) => normalizeTitle(item.title)));
+  const habitIds = new Set(tomorrowHabits.map((item) => item.habitId).filter(Boolean));
+
+  return todayPlan.items.filter((item) => {
+    if (!isUnfinishedItem(item)) return false;
+    if (!dailyHabitCategories.has(item.category)) return true;
+    return !titles.has(normalizeTitle(item.title)) && !habitIds.has(item.habitId);
+  }).map((item) => item.id);
+}
+
+export function carryUnfinishedToTomorrow({
+  todayPlan, tomorrowPlan, carryIds, skipRemainingUnfinished, timestamp,
+}: {
+  todayPlan: DayPlan;
+  tomorrowPlan: DayPlan;
+  carryIds: string[];
+  skipRemainingUnfinished?: boolean;
+  timestamp: string;
+}): { todayPlan: DayPlan; tomorrowPlan: DayPlan; carriedCount: number; skippedCount: number } {
+  const carrySet = new Set(carryIds);
+  const { wakeTime, targetBedTime } = tomorrowPlan;
+  const wake = toPlanMinutes(wakeTime, wakeTime);
+  const dayEnd = getPlanDayEndMinutes(targetBedTime, wakeTime);
+  const preferredStart = Math.max(wake + 60, 9 * 60);
+  const tomorrowItems = [...tomorrowPlan.items];
+  const occupied = tomorrowItems.map((item) => toPlanRange(item.startTime, item.endTime, wakeTime));
+  const carriedTitles = new Set(tomorrowItems.filter((item) => item.reason.startsWith('昨日续做')).map((item) => item.title));
+  const updates = new Map<string, ScheduleItem>();
+  let carriedCount = 0;
+  let skippedCount = 0;
+
+  for (const item of sortScheduleItems(todayPlan.items, todayPlan.wakeTime)) {
+    if (!isUnfinishedItem(item)) continue;
+    if (!carrySet.has(item.id)) {
+      if (skipRemainingUnfinished) {
+        updates.set(item.id, { ...item, status: 'skipped' });
+        skippedCount++;
+      }
+      continue;
+    }
+
+    if (!carriedTitles.has(item.title)) {
+      if (dayEnd <= wake) continue;
+      // Preserve the duration unless it is longer than tomorrow's entire waking window.
+      const durationMinutes = clampMinutes(item.durationMinutes, 1, dayEnd - wake);
+      const start = findAvailableStart(preferredStart, durationMinutes, preferredStart, dayEnd, occupied, 5, 1)
+        ?? findAvailableStart(wake + 60, durationMinutes, wake, dayEnd, occupied, 5, 1)
+        ?? Math.min(wake + 60, dayEnd - durationMinutes);
+      const end = start + durationMinutes;
+      const reason = item.reason.endsWith(carrySuffix) ? item.reason.slice(0, -carrySuffix.length) : item.reason;
+      tomorrowItems.push({
+        ...item,
+        id: uid('task'),
+        status: 'pending',
+        startTime: minutesToTime(start),
+        endTime: minutesToTime(end),
+        durationMinutes,
+        completedAt: undefined,
+        snoozeCount: 0,
+        isFixed: false,
+        reason: reason.startsWith(carryPrefix) || reason === '昨日续做' ? reason : carryPrefix + reason,
+      });
+      occupied.push({ start, end });
+      carriedTitles.add(item.title);
+      carriedCount++;
+    }
+    updates.set(item.id, {
+      ...item,
+      status: 'skipped',
+      reason: item.reason.endsWith(carrySuffix) ? item.reason : item.reason + carrySuffix,
+    });
+  }
+
+  return {
+    todayPlan: updates.size ? {
+      ...todayPlan, items: todayPlan.items.map((item) => updates.get(item.id) ?? item), updatedAt: timestamp,
+    } : todayPlan,
+    tomorrowPlan: carriedCount ? {
+      ...tomorrowPlan, items: sortScheduleItems(tomorrowItems, wakeTime), updatedAt: timestamp,
+    } : tomorrowPlan,
+    carriedCount,
+    skippedCount,
   };
 }
 

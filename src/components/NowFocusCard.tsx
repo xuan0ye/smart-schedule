@@ -17,6 +17,8 @@ interface NowFocusCardProps {
   targetBedTime: string;
   caffeineCutoffTime: string;
   onOpenBedtimeSheet: () => void;
+  unfinishedCount: number;
+  onOpenWindDown: () => void;
   nowPlanMinutes: number;
   nowTimeStr: string;
   isRescheduling: boolean;
@@ -35,6 +37,8 @@ export function NowFocusCard({
   targetBedTime,
   caffeineCutoffTime,
   onOpenBedtimeSheet,
+  unfinishedCount,
+  onOpenWindDown,
   nowPlanMinutes,
   nowTimeStr,
   isRescheduling,
@@ -130,6 +134,10 @@ export function NowFocusCard({
                 >
                   <RefreshCw className={`h-3 w-3 ${isRescheduling ? 'animate-spin' : ''}`} />
                   {isRescheduling ? '顺延中…' : '顺延未完成'}
+                </button>
+                <button type="button" onClick={onOpenWindDown} aria-haspopup="dialog"
+                  className="liquid-btn inline-flex items-center rounded-full px-3.5 py-1.5 text-xs font-semibold">
+                  🌙 移到明天
                 </button>
               </div>
             </div>
@@ -252,6 +260,11 @@ export function NowFocusCard({
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-white/20 pt-3 text-xs">
             <span className="rounded-full bg-slate-950/45 px-2 py-1 font-medium tabular-nums">咖啡因截止 {caffeineCutoffTime}</span>
+            {unfinishedCount > 0 && (minutesUntilBed <= 90 || nowPlanMinutes >= 1440) && (
+              <button type="button" onClick={onOpenWindDown} aria-haspopup="dialog" className={secondaryPill}>
+                🌙 睡前收尾
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenBedtimeSheet}

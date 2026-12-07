@@ -1,6 +1,7 @@
 import type {
   AIConfig,
   AIProviderPreset,
+  ChatMessage,
   DailyWellnessLog,
   DayPlan,
   HabitTemplate,
@@ -11,7 +12,7 @@ import type {
   WellnessPrefs,
 } from '../types/schedule';
 import { loadThemePreference, saveThemePreference, type ThemePreference } from './themes';
-import { getTodayDateStr } from './time';
+import { getTodayDateStr, isCalendarDate } from './time';
 
 const KEYS = {
   sleepRecords: 'rhythmai_sleep_records_v1',
@@ -22,6 +23,7 @@ const KEYS = {
   surveyPrefs: 'rhythmai_survey_prefs_v1',
   wellnessPrefs: 'rhythmai_wellness_prefs_v1',
   wellnessLogs: 'rhythmai_wellness_logs_v1',
+  chatHistories: 'rhythmai_chat_history_v1',
 } as const;
 
 export const DEFAULT_WELLNESS_PREFS: WellnessPrefs = {
@@ -316,6 +318,7 @@ export const DEFAULT_AI_CONFIG: AIConfig = {
   audioModel: '',
   audioBaseUrl: '',
   audioApiKey: '',
+  voiceInputEnabled: false,
   userPersona:
     '平时以科研为主，正在备考英语六级；喜欢科学时间点喝咖啡和下午茶，每天希望稍微运动一下，容易忙起来忘事，需要清晰可执行且不过度焦虑的日程节奏。',
   targetSleepHours: 7.5,
@@ -451,6 +454,61 @@ export function saveNotifPrefs(prefs: NotificationPrefs): void {
   safeWrite(KEYS.notifPrefs, prefs);
 }
 
+export const CHAT_MESSAGES_PER_DAY = 80;
+export const CHAT_HISTORY_DAY_LIMIT = 14;
+
+function isChatHistoryMap(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isChatMessage(value: unknown): value is ChatMessage {
+  if (!isChatHistoryMap(value)) return false;
+  return typeof value.id === 'string' && value.id.trim().length > 0 &&
+    (value.role === 'user' || value.role === 'assistant') &&
+    typeof value.content === 'string' &&
+    typeof value.createdAt === 'string' && Number.isFinite(Date.parse(value.createdAt)) &&
+    (value.actionsApplied === undefined ||
+      (Array.isArray(value.actionsApplied) && value.actionsApplied.every((badge) => typeof badge === 'string')));
+}
+
+function normalizeChatHistories(value: unknown): Record<string, ChatMessage[]> {
+  if (!isChatHistoryMap(value)) return {};
+  const histories: Record<string, ChatMessage[]> = {};
+  for (const date of Object.keys(value).sort().reverse()) {
+    const messages = value[date];
+    if (!isCalendarDate(date) || !Array.isArray(messages)) continue;
+    const valid = messages.filter(isChatMessage).slice(-CHAT_MESSAGES_PER_DAY);
+    if (!valid.length) continue;
+    histories[date] = valid;
+    if (Object.keys(histories).length === CHAT_HISTORY_DAY_LIMIT) break;
+  }
+  return histories;
+}
+
+export function loadChatHistories(): Record<string, ChatMessage[]> {
+  return normalizeChatHistories(safeRead<unknown>(KEYS.chatHistories, {}));
+}
+
+export function saveChatHistories(histories: Record<string, ChatMessage[]>): void {
+  safeWrite(KEYS.chatHistories, normalizeChatHistories(histories));
+}
+
+export function loadChatHistory(date: string): ChatMessage[] {
+  return isCalendarDate(date) ? loadChatHistories()[date] ?? [] : [];
+}
+
+export function saveChatHistory(date: string, messages: ChatMessage[]): void {
+  if (!isCalendarDate(date)) return;
+  const histories = loadChatHistories();
+  if (messages.length) histories[date] = messages;
+  else delete histories[date];
+  saveChatHistories(histories);
+}
+
+export function clearChatHistory(date: string): void {
+  saveChatHistory(date, []);
+}
+
 export interface BackupPayload {
   version: number;
   exportedAt: string;
@@ -463,6 +521,7 @@ export interface BackupPayload {
   themePref?: ThemePreference;
   wellnessPrefs?: WellnessPrefs;
   wellnessLogs?: Record<string, DailyWellnessLog>;
+  chatHistories?: Record<string, ChatMessage[]>;
 }
 
 export function exportAllData(includeAI = true): string {
@@ -477,6 +536,7 @@ export function exportAllData(includeAI = true): string {
     themePref: loadThemePreference(),
     wellnessPrefs: loadWellnessPrefs(),
     wellnessLogs: loadWellnessLogs(),
+    chatHistories: loadChatHistories(),
     ...(includeAI ? { aiConfig: loadAIConfig() } : {}),
   };
   return JSON.stringify(payload, null, 2);
@@ -515,6 +575,10 @@ export function importAllData(jsonStr: string): BackupPayload {
     saveWellnessLogs(parsed.wellnessLogs);
   }
 
+  if (isChatHistoryMap(parsed.chatHistories)) {
+    safeWrite(KEYS.chatHistories, normalizeChatHistories(parsed.chatHistories));
+  }
+
   return {
     version: parsed.version || 2,
     exportedAt: parsed.exportedAt || new Date().toISOString(),
@@ -525,5 +589,6 @@ export function importAllData(jsonStr: string): BackupPayload {
     aiConfig: loadAIConfig(),
     surveyPrefs: loadSurveyPrefs(),
     themePref: loadThemePreference(),
+    chatHistories: loadChatHistories(),
   };
 }

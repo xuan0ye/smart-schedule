@@ -127,6 +127,7 @@ export interface AIConfig {
   audioModel?: string;
   audioBaseUrl?: string;
   audioApiKey?: string;
+  voiceInputEnabled?: boolean;
   visionBaseUrl: string;
   visionApiKey: string;
   visionModel: string;
@@ -155,4 +156,12 @@ export interface ParsedSleepResult {
   remSleepMinutes?: number;
   awakeCount?: number;
   summary?: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  actionsApplied?: string[];
+  createdAt: string;
 }

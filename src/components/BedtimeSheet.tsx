@@ -13,12 +13,14 @@ interface BedtimeSheetProps {
   wakeTime?: string;
   nowPlanMinutes: number;
   canReschedule: boolean;
+  unfinishedCount?: number;
+  onOpenWindDown?: () => void;
   onSave: (time: string, reschedulePending: boolean) => void;
   onClose: () => void;
 }
 
 export function BedtimeSheet({
-  targetBedTime, caffeineCutoffHoursBeforeBed, wakeTime, nowPlanMinutes, canReschedule, onSave, onClose,
+  targetBedTime, caffeineCutoffHoursBeforeBed, wakeTime, nowPlanMinutes, canReschedule, unfinishedCount = 0, onOpenWindDown, onSave, onClose,
 }: BedtimeSheetProps) {
   const [selected, setSelected] = useState(targetBedTime);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -146,6 +148,12 @@ export function BedtimeSheet({
               className="liquid-btn min-h-11 rounded-full px-4 text-sm font-semibold disabled:opacity-50"
             >
               保存并顺延剩余安排
+            </button>
+          )}
+          {unfinishedCount > 0 && onOpenWindDown && (
+            <button type="button" onClick={onOpenWindDown} aria-haspopup="dialog"
+              className="liquid-btn-soft min-h-11 rounded-full px-4 text-sm font-semibold">
+              🌙 睡前收尾 · 未完成移到明天（{unfinishedCount}）
             </button>
           )}
         </div>

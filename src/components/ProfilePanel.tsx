@@ -616,12 +616,30 @@ export function ProfilePanel({
 
             <details ref={audioDetails} className="scroll-mt-4 text-xs text-[var(--text-secondary)]">
               <summary className="cursor-pointer font-semibold">
-                语音转写
+                语音转写（实验性）
                 <span className={'ml-2 inline-block rounded-full px-2 py-0.5 ' +
-                  (audioConfigured ? 'liquid-chip-active' : 'liquid-chip')}>
-                  {audioConfigured ? '✓ 已解锁长按直说' : '未配置（纯文字模型可用输入法语音）'}
+                  (aiConfig.voiceInputEnabled && audioConfigured ? 'liquid-chip-active' : 'liquid-chip')}>
+                  {aiConfig.voiceInputEnabled && audioConfigured
+                    ? '✓ 已开启'
+                    : audioConfigured
+                      ? '已配置 · 开关未开'
+                      : '已关闭（聊天不显示语音按钮）'}
                 </span>
               </summary>
+              <label className="mt-2.5 flex items-center justify-between gap-2 rounded-xl bg-[var(--surface-2)] px-3 py-2 text-[11px]">
+                <div>
+                  <span className="font-semibold text-[var(--text)]">启用对话「按住说话」按钮</span>
+                  <p className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                    仅在开启且下方语音转写模型配置完整时，AI 聊天底栏才会显示语音按钮
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(aiConfig.voiceInputEnabled)}
+                  onChange={(e) => onChangeAIConfig({ ...aiConfig, voiceInputEnabled: e.target.checked })}
+                  className="h-4 w-4 shrink-0 accent-[var(--accent)]"
+                />
+              </label>
               <div className="mt-2 flex flex-wrap gap-1.5">
                 <button type="button" className="liquid-chip min-h-8 rounded-full px-2.5 font-semibold"
                   onClick={() => applyAudioPreset('FunAudioLLM/SenseVoiceSmall', 'https://api.siliconflow.cn/v1')}>

@@ -11,10 +11,14 @@ import { ThemeSheet } from './components/ThemeSheet';
 import { TimelineView } from './components/TimelineView';
 import { WellnessCard } from './components/WellnessCard';
 import type { AssistantAction } from './lib/aiChat';
-import { applyAssistantActions, undoAssistantBedtimeConfig, undoAssistantPlan } from './lib/assistantActions';
+import { applyAssistantActions, restoreWindDownPlans, undoAssistantBedtimeConfig, undoAssistantPlan } from './lib/assistantActions';
 import { WeatherSheet } from './components/WeatherSheet';
+import { WindDownSheet } from './components/WindDownSheet';
 import { rescheduleWithAI } from './lib/aiService';
-import { canRescheduleItem, generateCircadianPlan, rescheduleRemainingCircadian, snoozeScheduleItem } from './lib/circadian';
+import {
+  canRescheduleItem, carryUnfinishedToTomorrow, generateCircadianPlan, isUnfinishedItem,
+  rescheduleRemainingCircadian, snoozeScheduleItem,
+} from './lib/circadian';
 import {
   fetchWidgetStatus,
   syncNativeWidgetAndLockscreen,
@@ -62,6 +66,7 @@ import {
 } from './lib/wallpaper';
 import {
   computeCaffeineCutoff,
+  dateDaysFrom,
   formatChineseDate,
   formatCircadianClock,
   getCircadianDayCutoffMinutes,
@@ -168,15 +173,18 @@ export function App() {
   const [modalOpen, setModalOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [bedtimeSheetOpen, setBedtimeSheetOpen] = useState(false);
-  const bedtimeEdit = useRef<{ planDate: string; calendarDate: string }>(undefined);
+  const [windDownOpen, setWindDownOpen] = useState(false);
+  const [chatReloadNonce, setChatReloadNonce] = useState(0);
+  const overnightPlan = useRef<{ planDate: string; calendarDate: string }>(undefined);
   const [profileFocus, setProfileFocus] = useState<ProfileFocus>();
   const profileFocusNonce = useRef(0);
   const assistantUndoRevision = useRef(0);
   const [editingItem, setEditingItem] = useState<ScheduleItem | null>(null);
 
   const calendarToday = getTodayDateStr(now);
-  const today = resolveActivePlanDate(now, dayPlans, sleepRecords, aiConfig.targetBedTime, bedtimeEdit.current);
+  const today = resolveActivePlanDate(now, dayPlans, sleepRecords, aiConfig.targetBedTime, overnightPlan.current);
   const todayPlan = dayPlans[today];
+  const unfinishedCount = todayPlan?.items.filter(isUnfinishedItem).length ?? 0;
   const nowPlanMinutes = getNowPlanMinutes(now, today, todayPlan?.wakeTime);
   const nowTimeStr = getCurrentTimeStr(now);
   const targetBedTime = todayPlan?.targetBedTime || aiConfig.targetBedTime || '23:30';
@@ -479,6 +487,39 @@ export function App() {
     commitPlans((plans) => plans[today] ? plans : { ...plans, [today]: createPlan(today) });
   }, [today, todayPlan, sleepRecords, habits, aiConfig, commitPlans]);
 
+  const handleCarryOverToTomorrow = (carryIds: string[], skipRemaining: boolean) => {
+    setWindDownOpen(false);
+    const tomorrowDate = dateDaysFrom(today, 1);
+    const beforeToday = plansRef.current[today];
+    if (!beforeToday) return;
+    const beforeTomorrow = plansRef.current[tomorrowDate];
+    const baseTomorrow = beforeTomorrow ?? createPlan(tomorrowDate);
+    const result = carryUnfinishedToTomorrow({
+      todayPlan: beforeToday, tomorrowPlan: baseTomorrow, carryIds,
+      skipRemainingUnfinished: skipRemaining, timestamp: new Date().toISOString(),
+    });
+    if (result.todayPlan === beforeToday) {
+      showToast('暂无可收尾的未完成事项。');
+      return;
+    }
+    const afterTomorrow = result.tomorrowPlan !== baseTomorrow ? result.tomorrowPlan : beforeTomorrow;
+    if (today !== calendarToday) overnightPlan.current = { planDate: today, calendarDate: calendarToday };
+    commitPlans((plans) => ({
+      ...plans, [today]: result.todayPlan, ...(afterTomorrow && { [tomorrowDate]: afterTomorrow }),
+    }));
+    setInAppAlert(null);
+    const cleared = !result.todayPlan.items.some(isUnfinishedItem);
+    const text = result.carriedCount
+      ? '已将 ' + result.carriedCount + ' 项移至明日续做' + (cleared ? '，今晚清空啦' : '')
+      : result.skippedCount ? '已收尾跳过今晚剩余事项' : '已收尾，所选事项已在明日续做';
+    showToast(text, 'info', () => {
+      const current = plansRef.current;
+      const restored = restoreWindDownPlans(current, beforeToday, result.todayPlan, beforeTomorrow, afterTomorrow);
+      commitPlans(() => restored);
+      showToast(restored === current ? '相关日程已变化，无法撤销这次收尾。' : '已撤销睡前收尾');
+    });
+  };
+
   const changeWellnessPrefs = (prefs: WellnessPrefs) => {
     saveWellnessPrefs(prefs);
     setWellnessPrefs(prefs);
@@ -499,7 +540,7 @@ export function App() {
   const getAssistantContext = () => {
     const clock = new Date();
     const config = aiConfigRef.current;
-    const date = resolveActivePlanDate(clock, plansRef.current, sleepRecords, config.targetBedTime, bedtimeEdit.current);
+    const date = resolveActivePlanDate(clock, plansRef.current, sleepRecords, config.targetBedTime, overnightPlan.current);
     return {
       planDate: date,
       plan: plansRef.current[date],
@@ -514,21 +555,30 @@ export function App() {
   const executeAssistantActions = (actions: AssistantAction[], planDate: string) => {
     const clock = new Date();
     const beforeConfig = aiConfigRef.current;
-    const activeDate = resolveActivePlanDate(clock, plansRef.current, loadSleepRecords(), beforeConfig.targetBedTime, bedtimeEdit.current);
+    const activeDate = resolveActivePlanDate(clock, plansRef.current, loadSleepRecords(), beforeConfig.targetBedTime, overnightPlan.current);
     if (activeDate !== planDate) {
       return { applied: [], failures: ['节律日已切换，请按当前日程重新发送这条请求。'] };
     }
     const before = plansRef.current[planDate];
+    const tomorrowDate = dateDaysFrom(planDate, 1);
+    const beforeTomorrow = plansRef.current[tomorrowDate];
     const result = applyAssistantActions(
       actions, before, getNowPlanMinutes(clock, planDate), clock.toISOString(), beforeConfig.caffeineCutoffHoursBeforeBed,
+      () => beforeTomorrow ?? createPlan(tomorrowDate),
     );
     if (result.targetBedTime) {
-      bedtimeEdit.current = { planDate, calendarDate: getTodayDateStr(clock) };
+      overnightPlan.current = { planDate, calendarDate: getTodayDateStr(clock) };
       persistAIConfig({ ...beforeConfig, targetBedTime: result.targetBedTime });
     }
     const after = result.plan;
+    const afterTomorrow = result.tomorrowPlan ?? beforeTomorrow;
+    if (result.windDownChanged && planDate !== getTodayDateStr(clock)) {
+      overnightPlan.current = { planDate, calendarDate: getTodayDateStr(clock) };
+    }
     if (after && after !== before) {
-      commitPlans((plans) => ({ ...plans, [planDate]: after }));
+      commitPlans((plans) => ({
+        ...plans, [planDate]: after, ...(result.tomorrowPlan && { [tomorrowDate]: result.tomorrowPlan }),
+      }));
       setInAppAlert(null);
     }
     if (result.waterMl) {
@@ -541,16 +591,24 @@ export function App() {
       ...result,
       undo: canUndo ? () => {
         if (assistantUndoRevision.current !== revision) return '日程或数据已重置，无法撤销这次修改。';
+        const currentPlans = plansRef.current;
+        const restoredWindDown = result.windDownChanged && before && after
+          ? restoreWindDownPlans(currentPlans, before, after, beforeTomorrow, afterTomorrow) : undefined;
+        if (restoredWindDown === currentPlans) return '相关日程已变化，无法撤销这次收尾。';
         let reverted = false;
         const config = aiConfigRef.current;
         const restoredConfig = result.targetBedTime
           ? undoAssistantBedtimeConfig(config, beforeConfig, result.targetBedTime)
           : config;
+        if (restoredWindDown && !restoredConfig) return '入睡设置已变化，无法撤销这次收尾。';
         if (restoredConfig && restoredConfig !== config) {
           persistAIConfig(restoredConfig);
           reverted = true;
         }
-        if (before && after && before !== after) {
+        if (restoredWindDown) {
+          commitPlans(() => restoredWindDown);
+          reverted = true;
+        } else if (before && after && before !== after) {
           commitPlans((plans) => {
             const current = plans[planDate];
             if (!current) return plans;
@@ -595,7 +653,7 @@ export function App() {
       }
       const currentTime = new Date();
       const activeDate = resolveActivePlanDate(
-        currentTime, plansRef.current, loadSleepRecords(), aiConfigRef.current.targetBedTime, bedtimeEdit.current,
+        currentTime, plansRef.current, loadSleepRecords(), aiConfigRef.current.targetBedTime, overnightPlan.current,
       );
       if (activeDate !== planDate || plansRef.current[planDate] !== before) {
         showToast(`${prefix}日程已变化，可再次顺延。`);
@@ -760,7 +818,7 @@ export function App() {
         return { ...plan, targetBedTime: next.targetBedTime, caffeineCutoffTime: cutoff, updatedAt: new Date().toISOString() };
       });
       if (bedtimeChanged || next.targetBedTime !== todayPlan?.targetBedTime) {
-        bedtimeEdit.current = { planDate: today, calendarDate: calendarToday };
+        overnightPlan.current = { planDate: today, calendarDate: calendarToday };
       }
     }
     persistAIConfig(next);
@@ -778,6 +836,7 @@ export function App() {
   };
 
   const handleReloadAll = () => {
+    setChatReloadNonce((previous) => previous + 1);
     assistantUndoRevision.current++;
     setUndoToast(null);
     setSleepRecords(loadSleepRecords());
@@ -786,7 +845,7 @@ export function App() {
     setWellnessPrefs(loadWellnessPrefs());
     wellnessRef.current = loadWellnessLogs();
     setWellnessLogs(wellnessRef.current);
-    bedtimeEdit.current = undefined;
+    overnightPlan.current = undefined;
     aiConfigRef.current = loadAIConfig();
     setAIConfig(aiConfigRef.current);
     setNotifPrefs(loadNotifPrefs());
@@ -801,7 +860,7 @@ export function App() {
 
   const overdueBadge =
     todayPlan?.items.filter(
-      (i) => (i.status === 'pending' || i.status === 'in_progress') &&
+      (i) => isUnfinishedItem(i) &&
         toPlanRange(i.startTime, i.endTime, todayPlan.wakeTime).end <= nowPlanMinutes
     ).length || 0;
 
@@ -949,6 +1008,8 @@ export function App() {
                     targetBedTime={targetBedTime}
                     caffeineCutoffTime={caffeineCutoffTime}
                     onOpenBedtimeSheet={openBedtimeSheet}
+                    unfinishedCount={unfinishedCount}
+                    onOpenWindDown={() => setWindDownOpen(true)}
                     nowPlanMinutes={nowPlanMinutes}
                     nowTimeStr={nowTimeStr}
                     weatherScene={weatherDisplay.scene}
@@ -1098,6 +1159,8 @@ export function App() {
 
             <AIChatSheet
               open={chatOpen}
+              planDate={today}
+              reloadNonce={chatReloadNonce}
               onClose={() => setChatOpen(false)}
               onOpenAudioSettings={() => {
                 setChatOpen(false);
@@ -1141,12 +1204,27 @@ export function App() {
                 caffeineCutoffHoursBeforeBed={aiConfig.caffeineCutoffHoursBeforeBed}
                 wakeTime={todayPlan?.wakeTime}
                 nowPlanMinutes={nowPlanMinutes}
+                unfinishedCount={unfinishedCount}
+                onOpenWindDown={() => {
+                  setBedtimeSheetOpen(false);
+                  setWindDownOpen(true);
+                }}
                 canReschedule={!isRescheduling && Boolean(todayPlan?.items.some(canRescheduleItem))}
                 onSave={(time, reschedule) => {
                   setBedtimeSheetOpen(false);
                   handleUpdateTargetBedTime(time, reschedule);
                 }}
                 onClose={() => setBedtimeSheetOpen(false)}
+              />
+            )}
+
+            {windDownOpen && todayPlan && (
+              <WindDownSheet
+                key={today}
+                todayPlan={todayPlan}
+                tomorrowPlan={dayPlans[dateDaysFrom(today, 1)] ?? createPlan(dateDaysFrom(today, 1))}
+                onConfirm={handleCarryOverToTomorrow}
+                onClose={() => setWindDownOpen(false)}
               />
             )}
 

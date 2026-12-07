@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   analyzeSleepInsights,
+  carryUnfinishedToTomorrow,
+  getDefaultCarryoverIds,
   generateCircadianPlan,
   rescheduleRemainingCircadian,
   snoozeScheduleItem,
 } from './circadian';
 import { buildHabitsFromSurvey, DEFAULT_AI_CONFIG, DEFAULT_HABITS } from './storage';
 import { computeCaffeineCutoff, computeSleepDurationMinutes, sortScheduleItems, timeToMinutes, toPlanMinutes } from './time';
-import type { ScheduleItem, SleepRecord } from '../types/schedule';
+import type { DayPlan, ScheduleItem, SleepRecord } from '../types/schedule';
 
 describe('circadian scheduler & anti-forget reschedule engine', () => {
   it('computes overnight sleep duration accurately across midnight', () => {
@@ -180,5 +182,115 @@ describe('night-owl scheduling', () => {
     const snoozed = snoozeScheduleItem(original, toPlanMinutes('04:40'), 15);
     expect(snoozed).toMatchObject({ startTime: '04:50', endTime: '04:59', durationMinutes: 9 });
     expect(snoozeScheduleItem(snoozed, toPlanMinutes('04:55'), 15)).toBe(snoozed);
+  });
+});
+
+describe('bedtime carryover', () => {
+  const timestamp = '2026-12-07T15:30:00Z';
+  const task = (id: string, props: Partial<ScheduleItem> = {}): ScheduleItem => ({
+    id, title: id, category: 'study', startTime: '21:00', endTime: '21:30', durationMinutes: 30,
+    status: 'pending', priority: 2, energyTag: 'medium', reason: '继续阅读',
+    snoozeCount: 0, reminderFollowUpMin: 10, ...props,
+  });
+  const plan = (items: ScheduleItem[], props: Partial<DayPlan> = {}): DayPlan => ({
+    date: '2026-12-07', items, wakeTime: '07:30', targetBedTime: '23:00', caffeineCutoffTime: '15:00',
+    energySummary: '', aiSummary: '', generatedBy: 'circadian', updatedAt: 'original', ...props,
+  });
+  const carry = (todayPlan: DayPlan, tomorrowPlan: DayPlan, carryIds: string[], skipRemainingUnfinished = false) =>
+    carryUnfinishedToTomorrow({ todayPlan, tomorrowPlan, carryIds, skipRemainingUnfinished, timestamp });
+
+  it('excludes duplicate daily habits by normalized title or habit ID and selects substantive work', () => {
+    const habits = [
+      task('hydration', { category: 'routine', title: 'Ｗａｔｅｒ　 break ' }),
+      task('coffee', { category: 'caffeine', habitId: 'habit-coffee' }),
+      task('tea', { category: 'tea' }), task('lunch', { category: 'meal' }), task('rest', { category: 'rest' }),
+    ];
+    const substantive = (['research', 'study', 'exercise', 'wellness', 'custom'] as const)
+      .map((category) => task(category, { category, status: 'in_progress' }));
+    const nonDuplicate = task('dinner', { category: 'meal' });
+    const today = plan([...habits, ...substantive, nonDuplicate, task('done', { status: 'done' }),
+      task('skipped', { status: 'skipped' })]);
+    const tomorrow = plan([
+      ...habits.map((item) => ({ ...item, title: item.id === 'hydration' ? 'water break' : item.id === 'coffee' ? '美式' : item.title })),
+      ...substantive, task('dinner', { category: 'custom' }),
+    ]);
+    expect(getDefaultCarryoverIds(today, tomorrow)).toEqual([...substantive, nonDuplicate].map((item) => item.id));
+    expect(getDefaultCarryoverIds(today)).toEqual([...habits, ...substantive, nonDuplicate].map((item) => item.id));
+  });
+
+  it('copies tasks in circadian order into the first slots with a five-minute buffer', () => {
+    const late = task('late', { status: 'in_progress', startTime: '01:00', endTime: '01:30' });
+    const early = task('early', { isFixed: true, snoozeCount: 3, completedAt: timestamp });
+    const today = plan([late, early, task('untouched')]);
+    const meeting = task('meeting', { startTime: '09:00', endTime: '09:37', durationMinutes: 37, isFixed: true });
+    const tomorrow = plan([meeting], { wakeTime: '08:15' });
+    const result = carry(today, tomorrow, [late.id, early.id, early.id, 'missing']);
+    expect(result).toMatchObject({ carriedCount: 2, skippedCount: 0 });
+    expect(result.todayPlan.updatedAt).toBe(timestamp);
+    expect(result.tomorrowPlan.updatedAt).toBe(timestamp);
+    expect(result.todayPlan.items.map((item) => item.status)).toEqual(['skipped', 'skipped', 'pending']);
+    expect(result.todayPlan.items[1].reason).toBe('继续阅读（已移至明日续做）');
+    expect(result.tomorrowPlan.items).toMatchObject([
+      meeting, { title: early.title, startTime: '09:42', endTime: '10:12', status: 'pending',
+        reason: '昨日续做 · 继续阅读', snoozeCount: 0, isFixed: false, completedAt: undefined },
+      { title: late.title, startTime: '10:17', endTime: '10:47', status: 'pending' },
+    ]);
+    expect(result.tomorrowPlan.items[1].id).toMatch(/^task_/);
+    expect(result.tomorrowPlan.items[1].id).not.toBe(early.id);
+    expect(result.tomorrowPlan.items[0]).toBe(meeting);
+    expect(today.items[1].status).toBe('pending');
+    expect(tomorrow.items).toEqual([meeting]);
+  });
+
+  it('deduplicates exact titles across attempts and applies each reason marker once', () => {
+    const today = plan([
+      task('first', { title: '写作', reason: '昨日续做 · 写草稿（已移至明日续做）' }),
+      task('second', { title: '写作' }),
+    ]);
+    const first = carry(today, plan([]), ['first', 'second']);
+    expect(first.carriedCount).toBe(1);
+    expect(first.todayPlan.items[0].reason).toBe(today.items[0].reason);
+    expect(first.tomorrowPlan.items[0].reason).toBe('昨日续做 · 写草稿');
+    expect(carry(first.todayPlan, first.tomorrowPlan, ['first', 'second'])).toEqual({ ...first, carriedCount: 0 });
+    const retry = carry(today, first.tomorrowPlan, ['second']);
+    expect(retry.carriedCount).toBe(0);
+    expect(retry.tomorrowPlan).toBe(first.tomorrowPlan);
+    expect(retry.todayPlan.items[1].status).toBe('skipped');
+  });
+
+  it('skips only the other unfinished items on request and leaves tomorrow alone for skip-only', () => {
+    const today = plan([task('pending'), task('progress', { status: 'in_progress' }),
+      task('done', { status: 'done' }), task('skipped', { status: 'skipped' })]);
+    const tomorrow = plan([]);
+    const noop = carry(today, tomorrow, []);
+    expect(noop.todayPlan).toBe(today);
+    expect(noop.tomorrowPlan).toBe(tomorrow);
+    const result = carry(today, tomorrow, [], true);
+    expect(result.skippedCount).toBe(2);
+    expect(result.tomorrowPlan).toBe(tomorrow);
+    expect(result.todayPlan.items.map((item) => item.status)).toEqual(['skipped', 'skipped', 'done', 'skipped']);
+    expect(result.todayPlan.items[1].reason).toBe(today.items[1].reason);
+    expect(result.todayPlan.items[2]).toBe(today.items[2]);
+    expect(carry(today, tomorrow, ['progress', 'done'], true)).toMatchObject({ carriedCount: 1, skippedCount: 1 });
+  });
+
+  it('uses a free morning slot before falling back to an occupied slot', () => {
+    const result = carry(plan([task('read')]), plan([task('booked', { startTime: '09:00', endTime: '22:50' })]), ['read']);
+    expect(result.tomorrowPlan.items[0]).toMatchObject({ title: 'read', startTime: '08:25', endTime: '08:55' });
+  });
+
+  it('bounds crowded fallback and oversized tasks by the day end', () => {
+    const booked = task('booked', { startTime: '08:00', endTime: '09:15' });
+    const tomorrow = plan([booked], { wakeTime: '08:00', targetBedTime: '09:20' });
+    expect(carry(plan([task('read')]), tomorrow, ['read']).tomorrowPlan.items.find((item) => item.title === 'read'))
+      .toMatchObject({ startTime: '08:40', endTime: '09:10', durationMinutes: 30 });
+    expect(carry(plan([task('read', { durationMinutes: 120 })]), tomorrow, ['read']).tomorrowPlan.items.find((item) => item.title === 'read'))
+      .toMatchObject({ startTime: '08:00', endTime: '09:10', durationMinutes: 70 });
+  });
+
+  it('finds available after-midnight time before a post-midnight bedtime', () => {
+    const tomorrow = plan([task('booked', { startTime: '07:30', endTime: '00:05' })], { targetBedTime: '01:00' });
+    expect(carry(plan([task('read')]), tomorrow, ['read']).tomorrowPlan.items[1])
+      .toMatchObject({ startTime: '00:10', endTime: '00:40' });
   });
 });

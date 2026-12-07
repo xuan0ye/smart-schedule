@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { chatWithAssistant, parseAssistantReply } from './aiChat';
-import { applyAssistantActions, undoAssistantBedtimeConfig, undoAssistantPlan } from './assistantActions';
+import { applyAssistantActions, restoreWindDownPlans, undoAssistantBedtimeConfig, undoAssistantPlan } from './assistantActions';
 import { DEFAULT_AI_CONFIG } from './storage';
 import { AUDIO_UNSUPPORTED_BY_TEXT_MODEL, transcribeAudioWithAI } from './voiceInput';
-import type { DayPlan } from '../types/schedule';
+import type { DayPlan, ScheduleItem } from '../types/schedule';
 
 const config = {
   ...DEFAULT_AI_CONFIG, baseUrl: 'https://ai.example.test/v1/', apiKey: 'test-key', model: 'deepseek-flash',
@@ -42,8 +42,30 @@ describe('chatWithAssistant', () => {
     expect(body.model).toBe('deepseek-flash');
     expect(body.messages[0].content).toContain('00:00–04:59');
     expect(body.messages[0].content).toContain('set_target_bedtime: targetBedTime');
+    expect(body.messages[0].content).toContain('carry_over_tomorrow: 无额外字段');
     expect(body.messages[0].content).toContain('"caffeineCutoffTime":"17:00"');
     expect(body.messages[0].content).toContain('"id":"reading"');
+  });
+
+  it('parses carryover without a task target or extra fields', () => {
+    expect(parseAssistantReply(JSON.stringify({
+      reply: '帮你收尾。', actions: [{ type: 'carry_over_tomorrow', taskId: 'ignored' }],
+    }))).toEqual({ reply: '帮你收尾。', actions: [{ type: 'carry_over_tomorrow' }] });
+  });
+
+  it.each([
+    ['今晚太晚了，剩下的帮我移到明天', true],
+    ['请帮我做一下睡前收尾', true],
+    ['未完成的留到明天', true],
+    ['把今晚的任务放到明天', true],
+    ['怎么睡前收尾？', false],
+    ['先不要把剩下的放到明天', false],
+    ['我想睡觉了', false],
+    ['把组会放到明天', false],
+  ])('recognizes only explicit local wind-down requests: %s', async (userMessage, applies) => {
+    await expect(chatWithAssistant({
+      aiConfig: { ...config, apiKey: '' }, userMessage, history: [], nowTime: '01:00',
+    })).resolves.toMatchObject({ actions: applies ? [{ type: 'carry_over_tomorrow' }] : [] });
   });
 
   it('uses model prose as a reply without taking actions', () => {
@@ -203,5 +225,62 @@ describe('transcribeAudioWithAI', () => {
       message: expect.stringContaining('输入法麦克风'),
     });
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('assistant wind-down', () => {
+  const timestamp = '2026-12-07T15:30:00Z';
+  const read: ScheduleItem = {
+    id: 'read', title: '阅读', category: 'study', startTime: '21:00', endTime: '21:30', durationMinutes: 30,
+    status: 'pending', priority: 2, energyTag: 'medium', reason: '', snoozeCount: 0, reminderFollowUpMin: 10,
+  };
+  const rest: ScheduleItem = { ...read, id: 'rest', title: '午休', category: 'rest', habitId: 'nap' };
+  const today: DayPlan = {
+    date: '2026-12-07', wakeTime: '07:30', targetBedTime: '23:30', caffeineCutoffTime: '15:30',
+    generatedBy: 'circadian', aiSummary: '', energySummary: '', updatedAt: '', items: [read, rest],
+  };
+  const tomorrow: DayPlan = { ...today, date: '2026-12-08', items: [{ ...rest, id: 'tomorrow-rest' }] };
+  const action = { type: 'carry_over_tomorrow' } as const;
+
+  it('uses the working plan in action order, skips repeated daily habits, and reports newly carried tasks', () => {
+    const result = applyAssistantActions([
+      { type: 'update_task', taskId: 'read', title: '读论文' }, action,
+    ], today, 21 * 60, timestamp, 8, () => tomorrow);
+    expect(result.windDownChanged).toBe(true);
+    expect(result.applied).toContain('已将 1 项移至明日续做');
+    expect(result.plan?.items.map((item) => item.status)).toEqual(['skipped', 'skipped']);
+    expect(result.tomorrowPlan?.items).toContainEqual(expect.objectContaining({ title: '读论文', status: 'pending' }));
+    expect(result.tomorrowPlan?.items.filter((item) => item.habitId === 'nap')).toHaveLength(1);
+  });
+
+  it('restores both days, removing a newly created plan when applicable', () => {
+    const result = applyAssistantActions([action], today, 21 * 60, timestamp, 8, () => tomorrow);
+    const after = { [today.date]: result.plan!, [tomorrow.date]: result.tomorrowPlan! };
+    expect(restoreWindDownPlans(after, today, result.plan!, tomorrow, result.tomorrowPlan)).toEqual({
+      [today.date]: today, [tomorrow.date]: tomorrow,
+    });
+    expect(restoreWindDownPlans(after, today, result.plan!, undefined, result.tomorrowPlan)).toEqual({
+      [today.date]: today,
+    });
+    const changedTomorrow = { ...after, [tomorrow.date]: { ...result.tomorrowPlan!, aiSummary: 'edited' } };
+    expect(restoreWindDownPlans(changedTomorrow, today, result.plan!, undefined, result.tomorrowPlan)).toBe(changedTomorrow);
+    const changedToday = { ...after, [today.date]: { ...result.plan!, updatedAt: 'changed' } };
+    expect(restoreWindDownPlans(changedToday, today, result.plan!, tomorrow, result.tomorrowPlan)).toBe(changedToday);
+  });
+
+  it('handles skip-only and empty wind-downs without changing tomorrow', () => {
+    const before = { ...today, items: [rest] };
+    const skipped = applyAssistantActions([action], before, 21 * 60, timestamp, 8, () => tomorrow);
+    expect(skipped.applied).toEqual(['已收尾跳过今晚剩余事项']);
+    expect(skipped.tomorrowPlan).toBeUndefined();
+    const changedTomorrow = { ...tomorrow, aiSummary: 'edited' };
+    const plans = { [before.date]: skipped.plan!, [tomorrow.date]: changedTomorrow };
+    expect(restoreWindDownPlans(plans, before, skipped.plan!, tomorrow, tomorrow)).toEqual({
+      [before.date]: before, [tomorrow.date]: changedTomorrow,
+    });
+    const noop = applyAssistantActions([action], skipped.plan, 21 * 60, timestamp, 8, () => tomorrow);
+    expect(noop.windDownChanged).toBe(false);
+    expect(noop.applied).toEqual([]);
+    expect(noop.failures).toEqual(['暂无可收尾的未完成事项。']);
   });
 });
