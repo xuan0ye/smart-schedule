@@ -13,14 +13,13 @@ import {
   SkipForward,
   Trash2,
 } from 'lucide-react';
-import { HoldToSpeakButton } from './HoldToSpeakButton';
 import { CATEGORY_META } from '../lib/circadian';
-import { formatDuration, timeToMinutes } from '../lib/time';
+import { formatDuration, isPostMidnightTime, sortScheduleItems, toPlanRange } from '../lib/time';
 import type { DayPlan, ScheduleItem } from '../types/schedule';
 
 interface TimelineViewProps {
   plan?: DayPlan;
-  nowMinutes: number;
+  nowPlanMinutes: number;
   isRescheduling: boolean;
   onToggleDone: (id: string) => void;
   onStart: (id: string) => void;
@@ -30,12 +29,11 @@ interface TimelineViewProps {
   onDelete: (id: string) => void;
   onAddNew: () => void;
   onReschedule: () => void;
-  onVoiceTranscript: (text: string) => void;
 }
 
 export function TimelineView({
   plan,
-  nowMinutes,
+  nowPlanMinutes,
   isRescheduling,
   onToggleDone,
   onStart,
@@ -45,7 +43,6 @@ export function TimelineView({
   onDelete,
   onAddNew,
   onReschedule,
-  onVoiceTranscript,
 }: TimelineViewProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [showSummary, setShowSummary] = useState(false);
@@ -70,7 +67,6 @@ export function TimelineView({
         </button>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <HoldToSpeakButton onTranscript={onVoiceTranscript} />
           <button
             onClick={onReschedule}
             disabled={isRescheduling || !canReschedule}
@@ -97,15 +93,15 @@ export function TimelineView({
 
       {/* Liquid Glass Timeline Rows */}
       <div className="space-y-2.5">
-        {plan.items.map((item) => {
+        {sortScheduleItems(plan.items, plan.wakeTime).map((item) => {
           const meta = CATEGORY_META[item.category];
-          const startMin = timeToMinutes(item.startTime);
-          const endMin = timeToMinutes(item.endTime);
+          const { start: startMin, end: endMin } = toPlanRange(item.startTime, item.endTime, plan.wakeTime);
+          const isLate = isPostMidnightTime(item.startTime, plan.wakeTime);
           const isNow =
-            item.status === 'in_progress' ||
-            (item.status === 'pending' && nowMinutes >= startMin && nowMinutes < endMin);
+            nowPlanMinutes < endMin && (item.status === 'in_progress' ||
+              (item.status === 'pending' && nowPlanMinutes >= startMin));
           const isOverdue =
-            (item.status === 'pending' || item.status === 'in_progress') && nowMinutes >= endMin;
+            (item.status === 'pending' || item.status === 'in_progress') && nowPlanMinutes >= endMin;
           const isDone = item.status === 'done';
           const isSkipped = item.status === 'skipped';
           const expanded = expandedId === item.id;
@@ -155,6 +151,9 @@ export function TimelineView({
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
                       <span className="font-mono text-xs font-semibold text-[var(--text-secondary)]">
+                        {isLate && (
+                          <span className="mr-1 rounded bg-[var(--surface-2)] px-1 text-[10px]">次日</span>
+                        )}
                         {item.startTime}
                       </span>
                       <span className="text-[11px] text-[var(--text-muted)]">
@@ -208,7 +207,7 @@ export function TimelineView({
                 <div className="border-t border-[var(--border)] px-3.5 pb-3 pt-2.5">
                   <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
                     <span className="font-mono font-medium">
-                      {item.startTime} – {item.endTime}
+                      {isLate && '次日 '}{item.startTime} – {item.endTime}
                     </span>
                     {' · '}
                     {item.reason}

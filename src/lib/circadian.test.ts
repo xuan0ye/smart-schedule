@@ -3,10 +3,11 @@ import {
   analyzeSleepInsights,
   generateCircadianPlan,
   rescheduleRemainingCircadian,
+  snoozeScheduleItem,
 } from './circadian';
 import { buildHabitsFromSurvey, DEFAULT_AI_CONFIG, DEFAULT_HABITS } from './storage';
-import { computeCaffeineCutoff, computeSleepDurationMinutes, timeToMinutes } from './time';
-import type { SleepRecord } from '../types/schedule';
+import { computeCaffeineCutoff, computeSleepDurationMinutes, sortScheduleItems, timeToMinutes, toPlanMinutes } from './time';
+import type { ScheduleItem, SleepRecord } from '../types/schedule';
 
 describe('circadian scheduler & anti-forget reschedule engine', () => {
   it('computes overnight sleep duration accurately across midnight', () => {
@@ -121,5 +122,63 @@ describe('circadian scheduler & anti-forget reschedule engine', () => {
     expect(enabled.some((h) => h.category === 'tea')).toBe(false);
     expect(enabled.some((h) => h.category === 'study')).toBe(false);
     expect(enabled.some((h) => h.title.includes('工作'))).toBe(true);
+  });
+});
+
+describe('night-owl scheduling', () => {
+  const plan = generateCircadianPlan({
+    date: '2026-12-07',
+    recentRecords: [],
+    habits: DEFAULT_HABITS,
+    aiConfig: { ...DEFAULT_AI_CONFIG, targetBedTime: '02:00' },
+  });
+  const task = (id: string, startTime: string, endTime: string, durationMinutes: number): ScheduleItem => ({
+    ...plan.items[0], id, title: id, startTime, endTime, durationMinutes, category: 'custom',
+    status: 'pending', priority: 2, isFixed: false,
+  });
+
+  it('allows wind-down to end after midnight while keeping the bedtime margin', () => {
+    const latePlan = generateCircadianPlan({
+      date: plan.date,
+      recentRecords: [],
+      habits: DEFAULT_HABITS,
+      aiConfig: { ...DEFAULT_AI_CONFIG, targetBedTime: '01:30' },
+    });
+    expect(latePlan.caffeineCutoffTime).toBe('17:30');
+    expect(latePlan.items.at(-1)?.endTime).toBe('01:20');
+  });
+
+  it('reschedules remaining work at 23:10 through midnight in circadian order', () => {
+    const late = task('late', '01:00', '01:30', 30);
+    const items = [late, task('second', '22:20', '23:00', 40), task('first', '21:00', '21:55', 55)];
+    const result = rescheduleRemainingCircadian({ ...plan, items }, toPlanMinutes('23:10'));
+    expect(result.movedCount).toBe(2);
+    expect(result.plan.items.map(({ startTime, endTime }) => [startTime, endTime])).toEqual([
+      ['23:15', '00:10'], ['00:15', '00:55'], ['01:00', '01:30'],
+    ]);
+    expect(result.plan.items[2]).toBe(late);
+  });
+
+  it('keeps a crossing fixed task occupied until its next-day end', () => {
+    const fixed = { ...task('fixed', '23:30', '00:30', 60), isFixed: true };
+    const items = [fixed, task('overdue', '21:00', '21:30', 30)];
+    const result = rescheduleRemainingCircadian({ ...plan, items }, toPlanMinutes('00:15'));
+    expect(result.plan.items[0]).toBe(fixed);
+    expect(result.plan.items[1].startTime).toBe('00:35');
+  });
+
+  it('snoozes 23:50 by 15 minutes to 00:05 and keeps it at the end of the plan', () => {
+    const original = task('snoozed', '23:50', '00:20', 30);
+    const snoozed = snoozeScheduleItem(original, toPlanMinutes('23:08'), 15, plan.wakeTime);
+    expect(snoozed).toMatchObject({ startTime: '00:05', endTime: '00:35', snoozeCount: original.snoozeCount + 1 });
+    const earlier = task('earlier', '23:55', '00:00', 5);
+    expect(sortScheduleItems([snoozed, earlier], plan.wakeTime)).toEqual([earlier, snoozed]);
+  });
+
+  it('caps snoozes before the cutoff without moving starts backwards', () => {
+    const original = task('snoozed', '04:40', '04:55', 15);
+    const snoozed = snoozeScheduleItem(original, toPlanMinutes('04:40'), 15);
+    expect(snoozed).toMatchObject({ startTime: '04:50', endTime: '04:59', durationMinutes: 9 });
+    expect(snoozeScheduleItem(snoozed, toPlanMinutes('04:55'), 15)).toBe(snoozed);
   });
 });

@@ -124,6 +124,9 @@ export interface AIConfig {
   baseUrl: string;
   apiKey: string;
   model: string;
+  audioModel?: string;
+  audioBaseUrl?: string;
+  audioApiKey?: string;
   visionBaseUrl: string;
   visionApiKey: string;
   visionModel: string;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BellRing, CalendarClock, MoonStar, Palette, User, X } from 'lucide-react';
+import { BellRing, CalendarClock, MoonStar, Palette, Sparkles, User, X } from 'lucide-react';
+import { AIChatSheet } from './components/AIChatSheet';
 import { NowFocusCard } from './components/NowFocusCard';
 import { OnboardingFlow } from './components/OnboardingFlow';
 import { ProfilePanel } from './components/ProfilePanel';
@@ -8,10 +9,11 @@ import { TaskEditModal } from './components/TaskEditModal';
 import { ThemeSheet } from './components/ThemeSheet';
 import { TimelineView } from './components/TimelineView';
 import { WellnessCard } from './components/WellnessCard';
-import { parseVoiceCommand, type VoiceTask } from './lib/voiceInput';
+import type { AssistantAction } from './lib/aiChat';
+import { applyAssistantActions, undoAssistantPlan } from './lib/assistantActions';
 import { WeatherSheet } from './components/WeatherSheet';
 import { rescheduleWithAI } from './lib/aiService';
-import { generateCircadianPlan, rescheduleRemainingCircadian } from './lib/circadian';
+import { generateCircadianPlan, rescheduleRemainingCircadian, snoozeScheduleItem } from './lib/circadian';
 import {
   fetchWidgetStatus,
   syncNativeWidgetAndLockscreen,
@@ -59,10 +61,15 @@ import {
 } from './lib/wallpaper';
 import {
   formatChineseDate,
+  getCircadianDayCutoffMinutes,
   getCurrentTimeStr,
+  getNowPlanMinutes,
   getTodayDateStr,
   minutesToTime,
+  resolveActivePlanDate,
+  sortScheduleItems,
   timeToMinutes,
+  toPlanRange,
 } from './lib/time';
 import {
   fetchLocalWeather,
@@ -92,9 +99,7 @@ type Toast = { kind: 'info' | 'warn'; text: string; undo?: () => void };
 
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('today');
-  const [today, setToday] = useState(() => getTodayDateStr());
-  const [nowTimeStr, setNowTimeStr] = useState(() => getCurrentTimeStr());
-  const [nowMinutes, setNowMinutes] = useState(() => timeToMinutes(getCurrentTimeStr()));
+  const [now, setNow] = useState(() => new Date());
 
   const [surveyPrefs, setSurveyPrefs] = useState<SurveyPreferences | null>(() => loadSurveyPrefs());
   const [showOnboarding, setShowOnboarding] = useState<boolean>(() => !loadSurveyPrefs()?.completed);
@@ -116,17 +121,15 @@ export function App() {
   const [notifPrefs, setNotifPrefs] = useState<NotificationPrefs>(() => loadNotifPrefs());
   const [dayPlans, setDayPlans] = useState<Record<string, DayPlan>>(() => {
     const stored = loadDayPlans();
-    const todayKey = getTodayDateStr();
+    const todayKey = resolveActivePlanDate(now, stored, sleepRecords, aiConfig.targetBedTime);
     if (!stored[todayKey]) {
-      const initialRecords = loadSleepRecords();
-      const initialHabits = loadHabits();
-      const initialConfig = loadAIConfig();
+      const recentRecords = sleepRecords.filter((record) => record.date <= todayKey);
       const initialPlan = generateCircadianPlan({
         date: todayKey,
-        sleepRecord: initialRecords[0],
-        recentRecords: initialRecords,
-        habits: initialHabits,
-        aiConfig: initialConfig,
+        sleepRecord: recentRecords[0],
+        recentRecords,
+        habits,
+        aiConfig,
       });
       const seeded = { ...stored, [todayKey]: initialPlan };
       saveDayPlans(seeded);
@@ -147,16 +150,22 @@ export function App() {
   }, []);
   const [wellnessPrefs, setWellnessPrefs] = useState(loadWellnessPrefs);
   const [wellnessLogs, setWellnessLogs] = useState(loadWellnessLogs);
+  const wellnessRef = useRef(wellnessLogs);
   const [isRescheduling, setIsRescheduling] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
   const [undoToast, setUndoToast] = useState<Toast | null>(null);
   const [inAppAlert, setInAppAlert] = useState<InAppAlert | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
-  const [voiceDraft, setVoiceDraft] = useState<VoiceTask | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
+  const assistantUndoRevision = useRef(0);
   const [editingItem, setEditingItem] = useState<ScheduleItem | null>(null);
 
+  const calendarToday = getTodayDateStr(now);
+  const today = resolveActivePlanDate(now, dayPlans, sleepRecords, aiConfig.targetBedTime);
   const todayPlan = dayPlans[today];
+  const nowPlanMinutes = getNowPlanMinutes(now, today, todayPlan?.wakeTime);
+  const nowTimeStr = getCurrentTimeStr(now);
   const hasAIKey = Boolean(aiConfig.apiKey.trim());
   const localWeather = weatherForCity(weather, customCity);
   const weatherDisplay = resolveDisplayedScene(localWeather, weatherPrefs.override);
@@ -307,16 +316,20 @@ export function App() {
   // Live clock every 15s
   useEffect(() => {
     const tick = () => {
-      const nextDate = getTodayDateStr();
-      const nextTime = getCurrentTimeStr();
-      const nextMin = timeToMinutes(nextTime);
-      setToday(nextDate);
-      setNowTimeStr(nextTime);
-      setNowMinutes(nextMin);
+      const nextNow = new Date();
+      setNow((previous) => Math.floor(previous.getTime() / 60_000) === Math.floor(nextNow.getTime() / 60_000)
+        ? previous
+        : nextNow);
     };
     tick();
     const timer = window.setInterval(tick, 15000);
-    return () => window.clearInterval(timer);
+    window.addEventListener('focus', tick);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', tick);
+      document.removeEventListener('visibilitychange', tick);
+    };
   }, []);
 
   const pullWidgetCompletions = useCallback(async () => {
@@ -325,25 +338,20 @@ export function App() {
     if (status.completedIds.length > 0) {
       const doneSet = new Set(status.completedIds);
       commitPlans((prev) => {
-        const current = prev[today];
-        if (!current) return prev;
-        let changed = false;
-        const nextItems = current.items.map((item) => {
-          if (doneSet.has(item.id) && item.status !== 'done') {
-            changed = true;
-            return { ...item, status: 'done' as const, completedAt: new Date().toISOString() };
-          }
-          return item;
-        });
-        if (!changed) return prev;
-        const nextMap = {
-          ...prev,
-          [today]: { ...current, updatedAt: new Date().toISOString(), items: nextItems },
-        };
-        return nextMap;
+        let next = prev;
+        for (const [date, plan] of Object.entries(prev)) {
+          if (!plan.items.some((item) => doneSet.has(item.id) && item.status !== 'done')) continue;
+          const completedAt = new Date().toISOString();
+          const items = plan.items.map((item) => doneSet.has(item.id) && item.status !== 'done'
+            ? { ...item, status: 'done' as const, completedAt }
+            : item);
+          if (next === prev) next = { ...prev };
+          next[date] = { ...plan, updatedAt: completedAt, items };
+        }
+        return next;
       });
     }
-  }, [today, commitPlans]);
+  }, [commitPlans]);
 
   useEffect(() => {
     void pullWidgetCompletions();
@@ -360,20 +368,23 @@ export function App() {
     };
   }, [pullWidgetCompletions]);
 
+  useEffect(() => setInAppAlert(null), [today]);
+
   // Sync reminders & Android widget/lockscreen card
   useEffect(() => {
     const activeTheme = resolveActiveTheme(themePref);
     void syncNativeWidgetAndLockscreen(
       todayPlan,
-      nowMinutes,
+      nowPlanMinutes,
       notifPrefs.ongoingLockScreenCard,
-      activeTheme
+      activeTheme,
+      aiConfig.targetBedTime
     );
-    const alert = checkWebNotifications(todayPlan, nowMinutes, notifPrefs);
+    const alert = checkWebNotifications(todayPlan, nowPlanMinutes, notifPrefs);
     if (alert) {
       setInAppAlert(alert);
     }
-  }, [todayPlan, nowMinutes, notifPrefs, themePref]);
+  }, [todayPlan, nowPlanMinutes, notifPrefs, themePref, aiConfig.targetBedTime]);
 
   useEffect(() => {
     void scheduleNativeReminders(todayPlan, notifPrefs);
@@ -458,54 +469,103 @@ export function App() {
     setWellnessPrefs(prefs);
   };
 
-  const updateWellness = (update: (log: DailyWellnessLog) => DailyWellnessLog) => {
-    setWellnessLogs((logs) => {
-      const next = { ...logs, [today]: update(getOrCreateDailyWellness(logs, wellnessPrefs, today)) };
-      saveWellnessLogs(next);
-      return next;
-    });
+  const updateWellness = (update: (log: DailyWellnessLog) => DailyWellnessLog, date = today) => {
+    const logs = wellnessRef.current;
+    const next = { ...logs, [date]: update(getOrCreateDailyWellness(logs, wellnessPrefs, date)) };
+    saveWellnessLogs(next);
+    wellnessRef.current = next;
+    setWellnessLogs(next);
   };
 
   const changeWater = (deltaMl: number) => {
     updateWellness((log) => ({ ...log, waterMl: Math.max(0, log.waterMl + deltaMl) }));
   };
 
-  const handleVoiceTranscript = (text: string) => {
-    const command = parseVoiceCommand(text, timeToMinutes(getCurrentTimeStr()));
-    if (command.kind === 'water') {
-      changeWater(command.ml);
-      showToast(`已记录饮水 +${command.ml} ml`);
-      return;
-    }
-    setVoiceDraft(command);
-    setEditingItem(null);
-    setModalOpen(true);
+  const getAssistantContext = () => {
+    const clock = new Date();
+    const date = resolveActivePlanDate(clock, plansRef.current, sleepRecords, aiConfig.targetBedTime);
+    return {
+      planDate: date,
+      plan: plansRef.current[date],
+      wellness: getOrCreateDailyWellness(wellnessRef.current, wellnessPrefs, date),
+      latestSleep: sleepRecords[0],
+      weatherText: weatherBadgeText,
+      nowTime: getCurrentTimeStr(clock),
+      aiConfig,
+    };
   };
 
-  const handleRescheduleRemaining = async (sleepSaved = false, userContext?: string) => {
-    const before = plansRef.current[today];
+  const executeAssistantActions = (actions: AssistantAction[], planDate: string) => {
+    const clock = new Date();
+    const activeDate = resolveActivePlanDate(clock, plansRef.current, loadSleepRecords(), loadAIConfig().targetBedTime);
+    if (activeDate !== planDate) {
+      return { applied: [], failures: ['节律日已切换，请按当前日程重新发送这条请求。'] };
+    }
+    const before = plansRef.current[planDate];
+    const result = applyAssistantActions(actions, before, getNowPlanMinutes(clock, planDate), clock.toISOString());
+    const after = result.plan;
+    if (after && after !== before) {
+      commitPlans((plans) => ({ ...plans, [planDate]: after }));
+      setInAppAlert(null);
+    }
+    if (result.waterMl) {
+      updateWellness((log) => ({ ...log, waterMl: log.waterMl + result.waterMl }), planDate);
+    }
+    const revision = assistantUndoRevision.current;
+    return {
+      ...result,
+      undo: result.applied.length ? () => {
+        if (assistantUndoRevision.current !== revision) return '日程或数据已重置，无法撤销这次修改。';
+        let reverted = false;
+        if (before && after && before !== after) {
+          commitPlans((plans) => {
+            const current = plans[planDate];
+            if (!current) return plans;
+            const restored = undoAssistantPlan(current, before, after);
+            if (restored === current) return plans;
+            reverted = true;
+            return { ...plans, [planDate]: restored };
+          });
+        }
+        if (result.waterMl) {
+          updateWellness((log) => {
+            const waterMl = Math.max(0, log.waterMl - result.waterMl);
+            if (waterMl !== log.waterMl) reverted = true;
+            return { ...log, waterMl };
+          }, planDate);
+        }
+        return reverted ? '已撤销助手上次修改。' : '相关事项已变化，无法撤销这次修改。';
+      } : undefined,
+    };
+  };
+
+  const handleRescheduleRemaining = async (sleepSaved = false, userContext?: string, planDate = today) => {
+    const before = plansRef.current[planDate];
     const prefix = sleepSaved ? '睡眠记录已保存。' : '';
     if (!before || rescheduleInFlight.current) {
       if (sleepSaved) showToast(prefix);
       return;
     }
 
+    const requestNow = getNowPlanMinutes(new Date(), planDate, before.wakeTime);
     rescheduleInFlight.current = true;
     setIsRescheduling(true);
     try {
       let next = before;
       if (hasAIKey) {
         try {
-          next = await rescheduleWithAI({ plan: before, nowTime: nowTimeStr, aiConfig, userContext });
+          next = await rescheduleWithAI({ plan: before, nowPlanMinutes: requestNow, aiConfig, userContext });
         } catch {
           // A failed or invalid AI suggestion falls back to the built-in scheduler.
         }
       }
-      if (getTodayDateStr() !== today || plansRef.current[today] !== before) {
+      const currentTime = new Date();
+      const activeDate = resolveActivePlanDate(currentTime, plansRef.current, loadSleepRecords(), loadAIConfig().targetBedTime);
+      if (activeDate !== planDate || plansRef.current[planDate] !== before) {
         showToast(`${prefix}日程已变化，可再次顺延。`);
         return;
       }
-      if (next === before) next = rescheduleRemainingCircadian(before, nowMinutes).plan;
+      if (next === before) next = rescheduleRemainingCircadian(before, getNowPlanMinutes(currentTime, planDate, before.wakeTime)).plan;
       if (next === before) {
         showToast(`${prefix}暂无可顺延的未完成任务。`);
         return;
@@ -513,17 +573,19 @@ export function App() {
 
       const originalItems = new Map(before.items.map((item) => [item.id, item]));
       const movedItems = new Map(next.items.filter((item) => originalItems.get(item.id) !== item).map((item) => [item.id, item]));
-      commitPlans((plans) => ({ ...plans, [today]: next }));
+      commitPlans((plans) => ({ ...plans, [planDate]: next }));
       setInAppAlert(null);
       showToast(`${prefix}已顺延 ${movedItems.size} 项未完成任务`, 'info', () => {
         commitPlans((plans) => {
-          const current = plans[today];
+          const current = plans[planDate];
           if (!current) return plans;
-          if (current === next) return { ...plans, [today]: before };
+          if (current === next) return { ...plans, [planDate]: before };
           const items = current.items.map((item) => movedItems.get(item.id) === item ? originalItems.get(item.id)! : item);
           if (items.every((item, index) => item === current.items[index])) return plans;
-          items.sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
-          return { ...plans, [today]: { ...current, items, updatedAt: new Date().toISOString() } };
+          return {
+            ...plans,
+            [planDate]: { ...current, items: sortScheduleItems(items, current.wakeTime), updatedAt: new Date().toISOString() },
+          };
         });
         showToast('已撤销顺延');
       });
@@ -534,14 +596,18 @@ export function App() {
   };
 
   const handleSaveSleep = (record: SleepRecord, reschedule: boolean) => {
-    setSleepRecords((records) => {
-      const next = [record, ...records.filter((r) => r.date !== record.date)]
-        .sort((a, b) => b.date.localeCompare(a.date));
-      saveSleepRecords(next);
-      return next;
-    });
-    if (reschedule && record.date === today) {
-      void handleRescheduleRemaining(true, record.note);
+    const next = [record, ...sleepRecords.filter((r) => r.date !== record.date)]
+      .sort((a, b) => b.date.localeCompare(a.date));
+    saveSleepRecords(next);
+    setSleepRecords(next);
+    if (reschedule && record.date === calendarToday) {
+      commitPlans((plans) => plans[record.date] ? plans : {
+        ...plans,
+        [record.date]: generateCircadianPlan({
+          date: record.date, sleepRecord: record, recentRecords: next, habits, aiConfig,
+        }),
+      });
+      void handleRescheduleRemaining(true, record.note, record.date);
     } else {
       showToast(`已保存 ${record.date} 的睡眠记录`);
     }
@@ -557,6 +623,7 @@ export function App() {
   };
 
   const handleResetToday = () => {
+    assistantUndoRevision.current++;
     setUndoToast(null);
     const reset = createPlan(today);
     commitPlans((plans) => ({ ...plans, [today]: reset }));
@@ -604,28 +671,20 @@ export function App() {
   };
 
   const handleSnoozeTask = (id: string, deltaMinutes: number) => {
+    const item = plansRef.current[today]?.items.find((entry) => entry.id === id);
+    if (!item) return;
+    const snoozed = snoozeScheduleItem(item, nowPlanMinutes, deltaMinutes, todayPlan?.wakeTime);
+    if (snoozed === item) {
+      showToast('已到今日可顺延的最晚时间', 'warn');
+      return;
+    }
     updateTodayPlan((prev) => ({
       ...prev,
       updatedAt: new Date().toISOString(),
-      items: prev.items
-        .map((item) => {
-          if (item.id !== id) return item;
-          const baseStart = Math.max(timeToMinutes(item.startTime), nowMinutes);
-          const nextStart = Math.min(23 * 60 + 30, baseStart + deltaMinutes);
-          const nextEnd = Math.min(23 * 60 + 55, nextStart + item.durationMinutes);
-          return {
-            ...item,
-            startTime: minutesToTime(nextStart),
-            endTime: minutesToTime(nextEnd),
-            status: 'pending' as const,
-            snoozeCount: item.snoozeCount + 1,
-            reason: `已手动顺延 ${deltaMinutes} 分钟至 ${minutesToTime(nextStart)}。`,
-          };
-        })
-        .sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime)),
+      items: sortScheduleItems(prev.items.map((entry) => entry.id === id ? snoozed : entry), prev.wakeTime),
     }));
     if (inAppAlert?.taskId === id) setInAppAlert(null);
-    showToast(`已顺延 ${deltaMinutes} 分钟`);
+    showToast(snoozed.reason);
   };
 
   const handleDeleteTask = (id: string) => {
@@ -641,8 +700,10 @@ export function App() {
       const plan = plans[date] ?? createPlan(date);
       const exists = plan.items.some((item) => item.id === saved.id);
       const items = exists ? plan.items.map((item) => item.id === saved.id ? saved : item) : [...plan.items, saved];
-      items.sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
-      return { ...plans, [date]: { ...plan, updatedAt: new Date().toISOString(), items } };
+      return {
+        ...plans,
+        [date]: { ...plan, updatedAt: new Date().toISOString(), items: sortScheduleItems(items, plan.wakeTime) },
+      };
     });
     showToast(editingItem ? '已更新事项' : date === today ? '已加入今日时间表' : `已加入 ${date} 的日程`);
   };
@@ -663,12 +724,14 @@ export function App() {
   };
 
   const handleReloadAll = () => {
+    assistantUndoRevision.current++;
     setUndoToast(null);
     setSleepRecords(loadSleepRecords());
     setHabits(loadHabits());
     commitPlans(() => loadDayPlans());
     setWellnessPrefs(loadWellnessPrefs());
-    setWellnessLogs(loadWellnessLogs());
+    wellnessRef.current = loadWellnessLogs();
+    setWellnessLogs(wellnessRef.current);
     setAIConfig(loadAIConfig());
     setNotifPrefs(loadNotifPrefs());
     const nextSurvey = loadSurveyPrefs();
@@ -682,7 +745,8 @@ export function App() {
 
   const overdueBadge =
     todayPlan?.items.filter(
-      (i) => (i.status === 'pending' || i.status === 'in_progress') && timeToMinutes(i.endTime) <= nowMinutes
+      (i) => (i.status === 'pending' || i.status === 'in_progress') &&
+        toPlanRange(i.startTime, i.endTime, todayPlan.wakeTime).end <= nowPlanMinutes
     ).length || 0;
 
   const activeThemeId = resolveActiveTheme(themePref);
@@ -713,14 +777,16 @@ export function App() {
         </div>
       )}
 
-      <div className="relative z-10 mx-auto flex min-h-screen max-w-md flex-col">
+      <div className={`relative z-10 mx-auto flex max-w-md flex-col ${
+        activeTab === 'today' && !showOnboarding ? 'h-dvh overflow-hidden' : 'min-h-screen'
+      }`}>
         {showOnboarding ? (
           <OnboardingFlow initial={surveyPrefs} onComplete={handleCompleteOnboarding} onSkip={handleSkipOnboarding} />
         ) : (
           <>
             {/* Liquid Glass Top Header */}
             <header
-              className="pt-safe sticky top-0 z-30 border-b border-[var(--border)] px-4 py-3 backdrop-blur-2xl"
+              className="pt-safe sticky top-0 z-30 shrink-0 border-b border-[var(--border)] px-4 py-3 backdrop-blur-2xl"
               style={{
                 backgroundColor: 'var(--surface-glass)',
                 boxShadow: 'inset 0 -1px 0 var(--border)',
@@ -738,7 +804,7 @@ export function App() {
                       className="liquid-btn inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold"
                     >
                       <MoonStar className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-                      {sleepRecords.some((r) => r.date === today) ? '更新睡眠' : '记睡眠'}
+                      {sleepRecords.some((r) => r.date === calendarToday) ? '更新睡眠' : '记睡眠'}
                     </button>
                   )}
                   <button
@@ -817,12 +883,14 @@ export function App() {
             )}
 
             {/* Main Content */}
-            <main className="flex-1 space-y-4 px-4 pb-32 pt-4">
+            <main className={`flex-1 space-y-4 px-4 pt-4 ${
+              activeTab === 'today' ? 'min-h-0 overflow-y-auto pb-4' : 'pb-32'
+            }`}>
               {activeTab === 'today' && (
                 <>
                   <NowFocusCard
                     plan={todayPlan}
-                    nowMinutes={nowMinutes}
+                    nowPlanMinutes={nowPlanMinutes}
                     nowTimeStr={nowTimeStr}
                     weatherScene={weatherDisplay.scene}
                     weatherBadgeText={weatherBadgeText}
@@ -846,25 +914,22 @@ export function App() {
                   )}
                   <TimelineView
                     plan={todayPlan}
-                    nowMinutes={nowMinutes}
+                    nowPlanMinutes={nowPlanMinutes}
                     isRescheduling={isRescheduling}
                     onToggleDone={handleToggleDone}
                     onStart={handleStartTask}
                     onSkip={handleSkipTask}
                     onSnooze={handleSnoozeTask}
                     onEdit={(item) => {
-                      setVoiceDraft(null);
                       setEditingItem(item);
                       setModalOpen(true);
                     }}
                     onDelete={handleDeleteTask}
                     onAddNew={() => {
-                      setVoiceDraft(null);
                       setEditingItem(null);
                       setModalOpen(true);
                     }}
                     onReschedule={() => void handleRescheduleRemaining()}
-                    onVoiceTranscript={handleVoiceTranscript}
                   />
                 </>
               )}
@@ -873,7 +938,7 @@ export function App() {
                 <SleepPanel
                   records={sleepRecords}
                   aiConfig={aiConfig}
-                  today={today}
+                  today={calendarToday}
                   isRescheduling={isRescheduling}
                   onSaveSleep={handleSaveSleep}
                   onDeleteSleep={handleDeleteSleep}
@@ -907,7 +972,22 @@ export function App() {
             </main>
 
             {/* iOS 26 / HyperOS 3 Floating Liquid Glass Capsule Bottom Navigation */}
-            <div className="pb-safe pointer-events-none fixed bottom-2.5 left-0 right-0 z-30 flex justify-center px-5">
+            <div className={`pb-safe pointer-events-none z-30 flex flex-col items-center px-5 ${
+              activeTab === 'today' ? 'relative shrink-0' : 'fixed bottom-2.5 left-0 right-0'
+            }`}>
+              {activeTab === 'today' && (
+                <div className="w-full max-w-[340px]">
+                  <button
+                    type="button"
+                    onClick={() => setChatOpen(true)}
+                    className="liquid-btn-primary pointer-events-auto mb-2 ml-auto flex min-h-11 items-center gap-2 rounded-full px-4 text-sm font-bold"
+                    aria-haspopup="dialog"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    问 AI
+                  </button>
+                </div>
+              )}
               <nav className="liquid-bar pointer-events-auto grid w-full max-w-[340px] grid-cols-3 gap-1 rounded-[28px] p-1.5">
                 {(
                   [
@@ -946,13 +1026,24 @@ export function App() {
               </nav>
             </div>
 
+            <AIChatSheet
+              open={chatOpen}
+              onClose={() => setChatOpen(false)}
+              model={aiConfig.apiKey.trim() ? aiConfig.model : '本地模式'}
+              getContext={getAssistantContext}
+              executeActions={executeAssistantActions}
+            />
+
             {modalOpen && (
               <TaskEditModal
                 editingItem={editingItem}
-                voiceDraft={voiceDraft}
                 today={today}
-                nowMinutes={nowMinutes}
-                defaultStartTime={minutesToTime(Math.min(22 * 60, Math.round((nowMinutes + 15) / 5) * 5))}
+                nowMinutes={timeToMinutes(nowTimeStr)}
+                wakeTimeForDate={(date) => dayPlans[date]?.wakeTime ?? sleepRecords.find((record) => record.date <= date)?.wakeTime}
+                defaultStartTime={minutesToTime(Math.min(
+                  1440 + getCircadianDayCutoffMinutes(todayPlan?.wakeTime) - 10,
+                  Math.round((nowPlanMinutes + 15) / 5) * 5
+                ))}
                 onClose={() => setModalOpen(false)}
                 onSave={handleSaveTaskModal}
               />

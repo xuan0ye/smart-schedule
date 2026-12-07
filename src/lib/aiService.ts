@@ -12,11 +12,15 @@ import { canRescheduleItem } from './circadian';
 import {
   computeCaffeineCutoff,
   computeSleepDurationMinutes,
+  getCircadianDayCutoffMinutes,
   getCurrentTimeStr,
+  getPlanDayEndMinutes,
   getTodayDateStr,
   isCalendarDate,
   minutesToTime,
-  timeToMinutes,
+  sortScheduleItems,
+  toPlanMinutes,
+  toPlanRange,
   uid,
 } from './time';
 
@@ -35,12 +39,15 @@ const VALID_CATEGORIES: TaskCategory[] = [
   'custom',
 ];
 
-export function extractJsonBlock(rawText: string): string {
-  // Strip <think>...</think> reasoning blocks emitted by Qwen3 / DeepSeek thinking models
-  const cleaned = rawText
+export function stripThinking(rawText: string): string {
+  return rawText
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .replace(/<think>[\s\S]*$/gi, '')
     .trim();
+}
+
+export function extractJsonBlock(rawText: string): string {
+  const cleaned = stripThinking(rawText);
   const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenced && fenced[1]) return fenced[1].trim();
   const firstBrace = cleaned.indexOf('{');
@@ -120,13 +127,14 @@ function normalizeEnergy(val: unknown): EnergyLevel {
   return 'medium';
 }
 
-async function callOpenAICompatible(params: {
+export async function callOpenAICompatible(params: {
   baseUrl: string;
   apiKey: string;
   model: string;
   messages: unknown[];
   temperature?: number;
   maxTokens?: number;
+  allowReasoningFallback?: boolean;
 }): Promise<string> {
   if (!params.apiKey.trim()) {
     throw new Error('请先在「设置」中填入大模型 API Key');
@@ -137,7 +145,7 @@ async function callOpenAICompatible(params: {
     : `${normalizedBase}/chat/completions`;
 
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 55000);
+  const timeoutId = setTimeout(() => controller.abort(), 55000);
 
   let response: Response;
   try {
@@ -161,7 +169,7 @@ async function callOpenAICompatible(params: {
     }
     throw new Error(`网络请求失败：${err instanceof Error ? err.message : '无法连接接口'}`);
   } finally {
-    window.clearTimeout(timeoutId);
+    clearTimeout(timeoutId);
   }
 
   const rawBody = await response.text().catch(() => '');
@@ -196,7 +204,7 @@ async function callOpenAICompatible(params: {
     const joined = content.map((part) => part.text || '').join('\n').trim();
     if (joined) return joined;
   }
-  if (typeof choice?.message?.reasoning_content === 'string' && choice.message.reasoning_content.trim()) {
+  if (params.allowReasoningFallback !== false && typeof choice?.message?.reasoning_content === 'string' && choice.message.reasoning_content.trim()) {
     return choice.message.reasoning_content;
   }
   throw new Error(
@@ -265,6 +273,11 @@ export async function testVisionConnection(config: AIConfig): Promise<string> {
   return reply.replace(/<think>[\s\S]*?<\/think>/gi, '').trim().slice(0, 40) || '识图正常';
 }
 
+function describeLateNight(wakeTime: string): string {
+  const lastLateMinute = minutesToTime(getCircadianDayCutoffMinutes(wakeTime) - 1);
+  return `00:00–${lastLateMinute} 表示本节律日入睡前的深夜（次日凌晨），排在 23:59 之后。任务可以跨过午夜，时间仍用 HH:mm。`;
+}
+
 export async function generateScheduleWithAI(params: {
   date?: string;
   sleepRecord?: SleepRecord;
@@ -279,7 +292,8 @@ export async function generateScheduleWithAI(params: {
   const targetBedTime = params.aiConfig.targetBedTime || '23:30';
   const caffeineCutoffTime = computeCaffeineCutoff(
     targetBedTime,
-    params.aiConfig.caffeineCutoffHoursBeforeBed || 8
+    params.aiConfig.caffeineCutoffHoursBeforeBed || 8,
+    wakeTime
   );
 
   const enabledHabits = params.habits.filter((h) => h.enabled);
@@ -290,7 +304,8 @@ export async function generateScheduleWithAI(params: {
 2. 如果昨晚睡眠不足（<6.5小时或评分<72），请适当缩短单个深度科研块、加长午休，并让运动更温和。
 3. 所有任务时间不能重叠，按时间先后排序，留出 5-15 分钟缓冲。
 4. 保留用户指定的固定日程（isFixed=true）时间不动。
-5. 只输出合法 JSON，不要输出任何额外解释文本。
+5. ${describeLateNight(wakeTime)}
+6. 只输出合法 JSON，不要输出任何额外解释文本。
 
 JSON 格式如下：
 {
@@ -357,35 +372,33 @@ JSON 格式如下：
     throw new Error('AI 未返回有效的日程条目');
   }
 
-  const normalizedItems: ScheduleItem[] = parsed.items
-    .map((rawItem) => {
-      const startTime = normalizeHHMM(rawItem.startTime, '09:00');
-      const startMin = timeToMinutes(startTime);
-      const rawEnd = normalizeHHMM(rawItem.endTime, minutesToTime(startMin + 30));
-      let endMin = timeToMinutes(rawEnd);
-      if (endMin <= startMin) endMin = startMin + 30;
-      const durationMinutes = endMin - startMin;
+  const normalizedItems: ScheduleItem[] = parsed.items.map((rawItem) => {
+    const startTime = normalizeHHMM(rawItem.startTime, '09:00');
+    const defaultEnd = minutesToTime(toPlanMinutes(startTime, wakeTime) + 30);
+    const normalizedEnd = normalizeHHMM(rawItem.endTime, defaultEnd);
+    const endTime = normalizedEnd === startTime ? defaultEnd : normalizedEnd;
+    const { start, end } = toPlanRange(startTime, endTime, wakeTime);
+    const durationMinutes = end - start;
 
-      return {
-        id: uid('ai_task'),
-        title: String(rawItem.title || '未命名任务').trim(),
-        category: normalizeCategory(rawItem.category),
-        startTime,
-        endTime: minutesToTime(endMin),
-        durationMinutes,
-        status: 'pending' as const,
-        priority: (rawItem.priority === 1 || rawItem.priority === 2 || rawItem.priority === 3
-          ? rawItem.priority
-          : 2) as 1 | 2 | 3,
-        energyTag: normalizeEnergy(rawItem.energyTag),
-        reason: String(rawItem.reason || 'AI 根据今日精力曲线动态安排'),
-        tip: rawItem.tip ? String(rawItem.tip) : undefined,
-        isFixed: Boolean(rawItem.isFixed),
-        snoozeCount: 0,
-        reminderFollowUpMin: 10,
-      };
-    })
-    .sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
+    return {
+      id: uid('ai_task'),
+      title: String(rawItem.title || '未命名任务').trim(),
+      category: normalizeCategory(rawItem.category),
+      startTime,
+      endTime,
+      durationMinutes,
+      status: 'pending' as const,
+      priority: (rawItem.priority === 1 || rawItem.priority === 2 || rawItem.priority === 3
+        ? rawItem.priority
+        : 2) as 1 | 2 | 3,
+      energyTag: normalizeEnergy(rawItem.energyTag),
+      reason: String(rawItem.reason || 'AI 根据今日精力曲线动态安排'),
+      tip: rawItem.tip ? String(rawItem.tip) : undefined,
+      isFixed: Boolean(rawItem.isFixed),
+      snoozeCount: 0,
+      reminderFollowUpMin: 10,
+    };
+  });
 
   return {
     date,
@@ -397,23 +410,22 @@ JSON 格式如下：
     aiSummary: String(parsed.aiSummary || '已根据你的睡眠与日常目标完成今日排程。'),
     generatedBy: 'ai',
     updatedAt: new Date().toISOString(),
-    items: normalizedItems,
+    items: sortScheduleItems(normalizedItems, wakeTime),
   };
 }
 
 export async function rescheduleWithAI(params: {
   plan: DayPlan;
-  nowTime: string;
+  nowPlanMinutes: number;
   aiConfig: AIConfig;
   userContext?: string;
 }): Promise<DayPlan> {
-  const { plan, nowTime, aiConfig } = params;
+  const { plan, nowPlanMinutes, aiConfig } = params;
+  const { wakeTime } = plan;
   const pending = plan.items.filter(canRescheduleItem);
   if (!pending.length) return plan;
-  const now = timeToMinutes(nowTime);
-  const bedtime = timeToMinutes(plan.targetBedTime);
-  const dayEnd = bedtime < 240 ? 1439 : bedtime;
-  const cutoff = timeToMinutes(plan.caffeineCutoffTime);
+  const dayEnd = getPlanDayEndMinutes(plan.targetBedTime, wakeTime);
+  const cutoff = toPlanMinutes(plan.caffeineCutoffTime, wakeTime);
   const raw = await callOpenAICompatible({
     baseUrl: aiConfig.baseUrl,
     apiKey: aiConfig.apiKey,
@@ -421,12 +433,14 @@ export async function rescheduleWithAI(params: {
     messages: [
       {
         role: 'system',
-        content: `只顺延 pendingItems 中的任务。保留原时长，开始时间不早于当前时间和原开始时间。避开其他任务，勿跨日，今晚就寝前结束。咖啡和茶在截止前结束。无法安排则省略该项。只返回 JSON {"items":[{"id":"原任务id","startTime":"HH:mm"}]}。`,
+        content: `只顺延 pendingItems 中的任务。保留原时长，开始时间不早于当前时间和原开始时间。避开其他任务，最晚于 ${minutesToTime(dayEnd)} 结束。${describeLateNight(wakeTime)}咖啡和茶在截止前结束。无法安排则省略该项。只返回 JSON {"items":[{"id":"原任务id","startTime":"HH:mm"}]}。`,
       },
       {
         role: 'user',
         content: JSON.stringify({
-          nowTime, targetBedTime: plan.targetBedTime, caffeineCutoffTime: plan.caffeineCutoffTime,
+          nowTime: minutesToTime(nowPlanMinutes),
+          isAfterPlanMidnight: nowPlanMinutes >= 1440,
+          wakeTime, targetBedTime: plan.targetBedTime, caffeineCutoffTime: plan.caffeineCutoffTime,
           userNote: params.userContext,
           lockedItems: plan.items.filter((item) => !canRescheduleItem(item) && item.status !== 'skipped')
             .map(({ title, startTime, endTime }) => ({ title, startTime, endTime })),
@@ -445,20 +459,22 @@ export async function rescheduleWithAI(params: {
     if (!canRescheduleItem(item)) return item;
     const startTime = suggestions.get(item.id);
     if (!startTime || !VALID_CLOCK.test(startTime) || startTime === item.startTime) return item;
-    const start = timeToMinutes(startTime);
+    const start = toPlanMinutes(startTime, wakeTime);
     const end = start + item.durationMinutes;
     const isCaffeine = item.category === 'caffeine' || item.category === 'tea';
-    if (start < Math.max(now, timeToMinutes(item.startTime)) ||
-      end > Math.min(dayEnd, isCaffeine ? cutoff : 1439)) return item;
+    if (start < Math.max(nowPlanMinutes, toPlanMinutes(item.startTime, wakeTime)) ||
+      end > (isCaffeine ? Math.min(dayEnd, cutoff) : dayEnd)) return item;
     return { ...item, startTime, endTime: minutesToTime(end) };
   });
 
   for (const [index, item] of next.entries()) {
     if (item === plan.items[index]) continue;
-    const start = timeToMinutes(item.startTime);
-    const end = timeToMinutes(item.endTime);
-    if (next.some((other) => other.id !== item.id && other.status !== 'skipped' &&
-      start < timeToMinutes(other.endTime) && timeToMinutes(other.startTime) < end)) {
+    const { start, end } = toPlanRange(item.startTime, item.endTime, wakeTime);
+    if (next.some((other) => {
+      if (other.id === item.id || other.status === 'skipped') return false;
+      const range = toPlanRange(other.startTime, other.endTime, wakeTime);
+      return start < range.end && range.start < end;
+    })) {
       throw new Error('排程模型返回了重叠的时间段');
     }
   }
@@ -466,7 +482,7 @@ export async function rescheduleWithAI(params: {
   return {
     ...plan,
     updatedAt: new Date().toISOString(),
-    items: next.sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime)),
+    items: sortScheduleItems(next, wakeTime),
   };
 }
 

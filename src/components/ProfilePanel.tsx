@@ -575,6 +575,41 @@ export function ProfilePanel({
               </div>
             </div>
 
+            <label className="block text-xs font-semibold text-[var(--text-secondary)]">
+              语音转文字模型（可选，如 whisper-1 / FunAudioLLM/SenseVoiceSmall）
+              <input
+                type="text"
+                value={aiConfig.audioModel ?? ''}
+                onChange={(e) => onChangeAIConfig({ ...aiConfig, audioModel: e.target.value })}
+                className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono text-xs text-[var(--text)] outline-none"
+              />
+            </label>
+            {Boolean(aiConfig.audioModel?.trim()) && (
+              <details className="text-xs text-[var(--text-secondary)]">
+                <summary className="cursor-pointer font-semibold">单独配置语音接口（可选）</summary>
+                <label className="mt-2 block">
+                  语音接口地址
+                  <input
+                    type="url"
+                    value={aiConfig.audioBaseUrl ?? ''}
+                    placeholder="留空使用排程模型接口"
+                    onChange={(e) => onChangeAIConfig({ ...aiConfig, audioBaseUrl: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono text-xs text-[var(--text)] outline-none"
+                  />
+                </label>
+                <label className="mt-2 block">
+                  语音 API Key
+                  <input
+                    type="password"
+                    value={aiConfig.audioApiKey ?? ''}
+                    placeholder="自定义语音接口时请填写该服务的 Key"
+                    onChange={(e) => onChangeAIConfig({ ...aiConfig, audioApiKey: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 font-mono text-xs text-[var(--text)] outline-none"
+                  />
+                </label>
+              </details>
+            )}
+
             {aiConfig.provider === 'qwen' && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] text-[var(--text-muted)]">百炼识图推荐：</span>

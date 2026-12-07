@@ -2,7 +2,11 @@ package com.rhythmai.smartschedule;
 
 import android.Manifest;
 import android.content.Intent;
+import android.media.MediaRecorder;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
+import android.util.Base64;
 import android.os.Handler;
 import android.os.Looper;
 import android.speech.RecognitionListener;
@@ -18,6 +22,9 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.util.ArrayList;
 
 @CapacitorPlugin(
@@ -27,6 +34,8 @@ import java.util.ArrayList;
 public class VoiceInputPlugin extends Plugin {
 
     private SpeechRecognizer recognizer;
+    private MediaRecorder recorder;
+    private long recordStartedAt;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private boolean isListening = false;
 
@@ -61,6 +70,11 @@ public class VoiceInputPlugin extends Plugin {
         mainHandler.post(() -> {
             if (!SpeechRecognizer.isRecognitionAvailable(getContext())) {
                 call.reject("当前系统未启用内置语音识别服务，请使用输入法语音或系统语音设置");
+                return;
+            }
+
+            if (recorder != null) {
+                call.reject("麦克风正在录音，请稍后重试");
                 return;
             }
 
@@ -161,6 +175,140 @@ public class VoiceInputPlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("cancelled", true);
             call.resolve(ret);
+        });
+    }
+
+    private File audioFile() {
+        return new File(getContext().getCacheDir(), "voice_note.m4a");
+    }
+
+    @PluginMethod
+    public void startAudioRecord(PluginCall call) {
+        if (getPermissionState("microphone") != PermissionState.GRANTED) {
+            requestPermissionForAlias("microphone", call, "recordPermissionResult");
+            return;
+        }
+        beginAudioRecord(call);
+    }
+
+    @PermissionCallback
+    private void recordPermissionResult(PluginCall call) {
+        if (getPermissionState("microphone") == PermissionState.GRANTED) {
+            beginAudioRecord(call);
+        } else {
+            call.reject("请在手机设置中允许使用麦克风");
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void beginAudioRecord(PluginCall call) {
+        mainHandler.post(() -> {
+            if (recorder != null || isListening) {
+                call.reject("麦克风正在使用，请稍后重试");
+                return;
+            }
+
+            File file = audioFile();
+            file.delete();
+            try {
+                recorder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                    ? new MediaRecorder(getContext())
+                    : new MediaRecorder();
+                recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
+                recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+                recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+                recorder.setAudioSamplingRate(16000);
+                recorder.setAudioChannels(1);
+                recorder.setAudioEncodingBitRate(32000);
+                recorder.setOutputFile(file.getAbsolutePath());
+                recorder.prepare();
+                recorder.start();
+                recordStartedAt = SystemClock.elapsedRealtime();
+                JSObject result = new JSObject();
+                result.put("started", true);
+                call.resolve(result);
+            } catch (Exception e) {
+                releaseRecorder(false);
+                file.delete();
+                call.reject("无法启动录音，请检查麦克风权限或稍后重试");
+            }
+        });
+    }
+
+    @PluginMethod
+    public void stopAudioRecord(PluginCall call) {
+        mainHandler.post(() -> {
+            File file = audioFile();
+            long durationMs = SystemClock.elapsedRealtime() - recordStartedAt;
+            try {
+                boolean stopped = releaseRecorder(true);
+                if (!stopped || durationMs < 300 || file.length() == 0) {
+                    call.reject("录音太短或已中断，请按住多说一会儿");
+                    return;
+                }
+                try (FileInputStream input = new FileInputStream(file);
+                     ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                    byte[] buffer = new byte[8192];
+                    int count;
+                    while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                    JSObject result = new JSObject();
+                    result.put("base64", Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP));
+                    result.put("mimeType", "audio/mp4");
+                    result.put("durationMs", durationMs);
+                    call.resolve(result);
+                }
+            } catch (Exception e) {
+                call.reject("无法读取录音，请重试");
+            } finally {
+                file.delete();
+            }
+        });
+    }
+
+    @PluginMethod
+    public void cancelAudioRecord(PluginCall call) {
+        mainHandler.post(() -> {
+            discardRecording();
+            JSObject result = new JSObject();
+            result.put("cancelled", true);
+            call.resolve(result);
+        });
+    }
+
+    private boolean releaseRecorder(boolean stop) {
+        MediaRecorder previous = recorder;
+        recorder = null;
+        if (previous == null) return false;
+        boolean stopped = false;
+        if (stop) {
+            try {
+                previous.stop();
+                stopped = true;
+            } catch (RuntimeException ignored) {
+            }
+        }
+        try {
+            previous.release();
+        } catch (RuntimeException ignored) {
+        }
+        return stopped;
+    }
+
+    private void discardRecording() {
+        releaseRecorder(true);
+        audioFile().delete();
+    }
+
+    @Override
+    protected void handleOnStop() {
+        mainHandler.post(this::discardRecording);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        mainHandler.post(() -> {
+            discardRecording();
+            destroyRecognizerLocked();
         });
     }
 

@@ -39,6 +39,8 @@ public class ScheduleWidgetPlugin extends Plugin {
         editor.putString("date", call.getString("date", ""));
         editor.putString("themeId", call.getString("themeId", "paper"));
         editor.putString("targetBedTime", call.getString("targetBedTime", "23:30"));
+        editor.putInt("dayCutoffMin", call.getInt("dayCutoffMin", 300));
+        editor.putBoolean("hasLateBedtime", call.getBoolean("hasLateBedtime", false));
         editor.putString("itemsJson", call.getString("itemsJson", "[]"));
         editor.putString("currentTitle", call.getString("currentTitle", "打开朝夕智排查看今日安排"));
         editor.putString("currentTimeRange", call.getString("currentTimeRange", "--:--"));

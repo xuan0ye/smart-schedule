@@ -1,8 +1,8 @@
 import { AlertCircle, Check, FastForward, Play, RefreshCw } from 'lucide-react';
 import { CATEGORY_META } from '../lib/circadian';
-import { formatDuration, timeToMinutes } from '../lib/time';
+import { formatDuration, isPostMidnightTime, sortScheduleItems, toPlanRange } from '../lib/time';
 import type { WeatherScene } from '../lib/weather';
-import type { DayPlan, ScheduleItem } from '../types/schedule';
+import type { DayPlan } from '../types/schedule';
 import { WEATHER_CARD_BG, WeatherAtmosphere } from './WeatherAtmosphere';
 
 const heroPill = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold text-white backdrop-blur-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white';
@@ -14,7 +14,7 @@ interface NowFocusCardProps {
   weatherBadgeText: string;
   onOpenWeatherSheet: () => void;
   plan?: DayPlan;
-  nowMinutes: number;
+  nowPlanMinutes: number;
   nowTimeStr: string;
   isRescheduling: boolean;
   onComplete: (id: string) => void;
@@ -29,7 +29,7 @@ export function NowFocusCard({
   weatherBadgeText,
   onOpenWeatherSheet,
   plan,
-  nowMinutes,
+  nowPlanMinutes,
   nowTimeStr,
   isRescheduling,
   onComplete,
@@ -38,46 +38,42 @@ export function NowFocusCard({
   onReschedule,
   onGoSleepTab,
 }: NowFocusCardProps) {
-  const activeItems = plan?.items.filter((i) => i.status !== 'skipped') ?? [];
-  const doneCount = activeItems.filter((i) => i.status === 'done').length;
+  const wakeTime = plan?.wakeTime;
+  const activeItems = sortScheduleItems(plan?.items ?? [], wakeTime)
+    .filter((item) => item.status !== 'skipped')
+    .map((item) => ({ item, ...toPlanRange(item.startTime, item.endTime, wakeTime) }));
+  const doneCount = activeItems.filter(({ item }) => item.status === 'done').length;
   const totalCount = activeItems.length;
 
-  const overdueItems = activeItems.filter(
-    (i) => (i.status === 'pending' || i.status === 'in_progress') && timeToMinutes(i.endTime) <= nowMinutes
+  const overdueItems = activeItems.filter(({ item, end }) =>
+    (item.status === 'pending' || item.status === 'in_progress') && end <= nowPlanMinutes
   );
 
-  const currentItem: ScheduleItem | undefined =
-    activeItems.find((i) => i.status === 'in_progress') ||
-    activeItems.find(
-      (i) =>
-        i.status === 'pending' &&
-        timeToMinutes(i.startTime) <= nowMinutes &&
-        timeToMinutes(i.endTime) > nowMinutes
+  const currentItem = activeItems.find(({ item, end }) => item.status === 'in_progress' && nowPlanMinutes < end) ||
+    activeItems.find(({ item, start, end }) =>
+      item.status === 'pending' && start <= nowPlanMinutes && nowPlanMinutes < end
     );
 
-  const nextItem: ScheduleItem | undefined = activeItems.find(
-    (i) => i.status === 'pending' && timeToMinutes(i.startTime) > nowMinutes
-  );
-
-  const focusItem = currentItem || nextItem || overdueItems[0];
+  const nextItem = activeItems.find(({ item, start }) => item.status === 'pending' && start > nowPlanMinutes);
+  const focus = currentItem || nextItem || overdueItems[0];
+  const focusItem = focus?.item;
   const isCurrentActive = Boolean(currentItem);
   const meta = focusItem ? CATEGORY_META[focusItem.category] : null;
 
   let timeBadge = '';
   let taskProgress = 0;
-  if (focusItem) {
-    const startMin = timeToMinutes(focusItem.startTime);
-    const endMin = timeToMinutes(focusItem.endTime);
-    if (nowMinutes >= startMin && nowMinutes < endMin) {
-      timeBadge = `还剩 ${formatDuration(endMin - nowMinutes)}`;
+  if (focus) {
+    const { start: startMin, end: endMin } = focus;
+    if (nowPlanMinutes >= startMin && nowPlanMinutes < endMin) {
+      timeBadge = `还剩 ${formatDuration(endMin - nowPlanMinutes)}`;
       taskProgress = Math.min(
         100,
-        Math.max(4, Math.round(((nowMinutes - startMin) / Math.max(1, endMin - startMin)) * 100))
+        Math.max(4, Math.round(((nowPlanMinutes - startMin) / Math.max(1, endMin - startMin)) * 100))
       );
-    } else if (nowMinutes < startMin) {
-      timeBadge = `${formatDuration(startMin - nowMinutes)}后开始`;
+    } else if (nowPlanMinutes < startMin) {
+      timeBadge = `${formatDuration(startMin - nowPlanMinutes)}后开始`;
     } else {
-      timeBadge = `已过 ${formatDuration(nowMinutes - endMin)}`;
+      timeBadge = `已过 ${formatDuration(nowPlanMinutes - endMin)}`;
     }
   }
 
@@ -101,11 +97,11 @@ export function NowFocusCard({
                 有 {overdueItems.length} 项过了时间还没打卡
               </p>
               <p className="mt-0.5 truncate text-[11px] opacity-85">
-                {overdueItems.map((i) => i.title).slice(0, 2).join(' · ')}
+                {overdueItems.map(({ item }) => item.title).slice(0, 2).join(' · ')}
               </p>
               <div className="mt-2.5 flex flex-wrap gap-2">
                 <button
-                  onClick={() => onComplete(overdueItems[0].id)}
+                  onClick={() => onComplete(overdueItems[0].item.id)}
                   className="inline-flex items-center gap-1 rounded-full border border-white/30 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm"
                   style={{
                     backgroundColor: 'var(--warn-accent)',
@@ -113,7 +109,7 @@ export function NowFocusCard({
                   }}
                 >
                   <Check className="h-3.5 w-3.5 stroke-[2.5]" />
-                  完成「{overdueItems[0].title.slice(0, 7)}」
+                  完成「{overdueItems[0].item.title.slice(0, 7)}」
                 </button>
                 <button
                   onClick={onReschedule}
@@ -168,6 +164,9 @@ export function NowFocusCard({
               </h2>
               <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-white/95">
                 <span className="font-mono font-medium">
+                  {isPostMidnightTime(focusItem.startTime, wakeTime) && (
+                    <span className="mr-1 rounded bg-white/15 px-1 text-[10px] font-semibold">次日</span>
+                  )}
                   {focusItem.startTime} – {focusItem.endTime}
                 </span>
                 <span>·</span>

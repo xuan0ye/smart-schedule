@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Lock, X } from 'lucide-react';
 import { CATEGORY_META } from '../lib/circadian';
-import { dateDaysFrom, minutesToTime, timeToMinutes, uid } from '../lib/time';
+import { dateDaysFrom, isPostMidnightTime, minutesToTime, timeToMinutes, uid } from '../lib/time';
 import { parseVoiceCommand, type VoiceTask } from '../lib/voiceInput';
 import { HoldToSpeakButton } from './HoldToSpeakButton';
 import type { ScheduleItem, TaskCategory } from '../types/schedule';
@@ -9,6 +9,7 @@ import type { ScheduleItem, TaskCategory } from '../types/schedule';
 interface TaskEditModalProps {
   today: string;
   nowMinutes: number;
+  wakeTimeForDate: (date: string) => string | undefined;
   voiceDraft?: VoiceTask | null;
   editingItem?: ScheduleItem | null;
   defaultStartTime?: string;
@@ -21,6 +22,7 @@ const CATEGORIES = Object.keys(CATEGORY_META) as TaskCategory[];
 export function TaskEditModal({
   today,
   nowMinutes,
+  wakeTimeForDate,
   voiceDraft,
   editingItem,
   defaultStartTime = '15:00',
@@ -150,6 +152,9 @@ export function TaskEditModal({
               />
             </div>
           </div>
+          {startTime && isPostMidnightTime(startTime, wakeTimeForDate(date)) && (
+            <p className="text-[11px] text-[var(--text-muted)]">属于今晚深夜（将排在今日计划最后）</p>
+          )}
 
           <div>
             <label className="text-xs font-semibold text-[var(--text-secondary)]">分类</label>

@@ -1,3 +1,5 @@
+import type { DayPlan, ScheduleItem, SleepRecord } from '../types/schedule';
+
 export function pad2(n: number): string {
   return String(Math.floor(n)).padStart(2, '0');
 }
@@ -26,6 +28,66 @@ export function timeToMinutes(hhmm: string): number {
   const m = Number.parseInt(mStr || '0', 10);
   if (Number.isNaN(h) || Number.isNaN(m)) return 0;
   return h * 60 + m;
+}
+
+export function getCircadianDayCutoffMinutes(wakeTime?: string): number {
+  const wakeMin = timeToMinutes(wakeTime || '07:30');
+  return wakeMin >= 330 ? 300 : Math.max(120, wakeMin - 30);
+}
+
+export function isPostMidnightTime(hhmm: string, wakeTime?: string): boolean {
+  return timeToMinutes(hhmm) < getCircadianDayCutoffMinutes(wakeTime);
+}
+
+export function toPlanMinutes(hhmm: string, wakeTime?: string): number {
+  const minutes = timeToMinutes(hhmm);
+  return minutes < getCircadianDayCutoffMinutes(wakeTime) ? minutes + 1440 : minutes;
+}
+
+export function toPlanRange(startTime: string, endTime: string, wakeTime?: string): { start: number; end: number } {
+  const start = toPlanMinutes(startTime, wakeTime);
+  const end = toPlanMinutes(endTime, wakeTime);
+  if (end > start) return { start, end };
+  return { start, end: end + 1440 > start ? end + 1440 : start + 30 };
+}
+
+export function sortScheduleItems(items: ScheduleItem[], wakeTime?: string): ScheduleItem[] {
+  return [...items].sort((a, b) =>
+    toPlanMinutes(a.startTime, wakeTime) - toPlanMinutes(b.startTime, wakeTime) ||
+    toPlanRange(a.startTime, a.endTime, wakeTime).end - toPlanRange(b.startTime, b.endTime, wakeTime).end
+  );
+}
+
+export function getNowPlanMinutes(now: Date, planDate: string, _wakeTime?: string): number {
+  const today = getTodayDateStr(now);
+  // Count calendar days independently of daylight-saving transitions.
+  const daysAfterPlanDate = (Date.parse(today) - Date.parse(planDate)) / 86_400_000;
+  return daysAfterPlanDate * 1440 + now.getHours() * 60 + now.getMinutes();
+}
+
+export function resolveActivePlanDate(
+  now: Date,
+  dayPlans: Record<string, DayPlan>,
+  sleepRecords: readonly SleepRecord[],
+  targetBedTime?: string
+): string {
+  const today = getTodayDateStr(now);
+  const yesterday = dateDaysFrom(today, -1);
+  const plan = dayPlans[yesterday];
+  if (!plan || now.getHours() * 60 + now.getMinutes() >= getCircadianDayCutoffMinutes(plan.wakeTime) ||
+    sleepRecords.some((record) => record.date === today)) return today;
+
+  const hasUnfinishedLateTask = plan.items.some((item) =>
+    (item.status === 'pending' || item.status === 'in_progress') &&
+    toPlanRange(item.startTime, item.endTime, plan.wakeTime).end > 1440
+  );
+  return hasUnfinishedLateTask || isPostMidnightTime(targetBedTime || plan.targetBedTime, plan.wakeTime)
+    ? yesterday
+    : today;
+}
+
+export function getPlanDayEndMinutes(targetBedTime: string, wakeTime?: string): number {
+  return Math.min(toPlanMinutes(targetBedTime, wakeTime) - 10, 1440 + getCircadianDayCutoffMinutes(wakeTime) - 15);
 }
 
 export function minutesToTime(totalMinutes: number): string {
@@ -61,11 +123,8 @@ export function formatDuration(minutes: number): string {
   return `${h}小时${m}分`;
 }
 
-export function computeCaffeineCutoff(targetBedTime: string, hoursBeforeBed = 8): string {
-  const bedMin = timeToMinutes(targetBedTime);
-  // Treat bedtime between 00:00 and 04:00 as next-day midnight + minutes
-  const adjustedBed = bedMin < 240 ? bedMin + 1440 : bedMin;
-  const cutoff = adjustedBed - Math.round(hoursBeforeBed * 60);
+export function computeCaffeineCutoff(targetBedTime: string, hoursBeforeBed = 8, wakeTime?: string): string {
+  const cutoff = toPlanMinutes(targetBedTime, wakeTime) - Math.round(hoursBeforeBed * 60);
   return minutesToTime(clampMinutes(cutoff, 12 * 60, 18 * 60));
 }
 

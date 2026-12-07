@@ -12,10 +12,14 @@ import {
   clampMinutes,
   computeCaffeineCutoff,
   formatDuration,
+  getCircadianDayCutoffMinutes,
+  getPlanDayEndMinutes,
   getTodayDateStr,
   minutesToTime,
   roundToFiveMinutes,
-  timeToMinutes,
+  sortScheduleItems,
+  toPlanMinutes,
+  toPlanRange,
   uid,
 } from './time';
 
@@ -111,7 +115,10 @@ function findAvailableStart(
   buffer = 5
 ): number | null {
   const step = 5;
-  const clampedDesired = roundToFiveMinutes(clampMinutes(desiredStart, minStart, maxEnd - duration));
+  const firstStart = Math.ceil(minStart / step) * step;
+  const lastStart = Math.floor((maxEnd - duration) / step) * step;
+  if (firstStart > lastStart) return null;
+  const clampedDesired = clampMinutes(roundToFiveMinutes(desiredStart), firstStart, lastStart);
 
   // Search forward from desiredStart first
   for (let start = clampedDesired; start + duration <= maxEnd; start += step) {
@@ -238,14 +245,13 @@ export function generateCircadianPlan(params: {
   const targetBedTime = params.aiConfig.targetBedTime || '23:30';
   const caffeineCutoffTime = computeCaffeineCutoff(
     targetBedTime,
-    params.aiConfig.caffeineCutoffHoursBeforeBed || 8
+    params.aiConfig.caffeineCutoffHoursBeforeBed || 8,
+    wakeTime
   );
 
-  const wakeMin = timeToMinutes(wakeTime);
-  const rawBedMin = timeToMinutes(targetBedTime);
-  const bedMin = rawBedMin < 240 ? rawBedMin + 1440 : rawBedMin;
-  const maxDayEnd = Math.min(bedMin - 10, 23 * 60 + 50);
-  const caffeineCutoffMin = timeToMinutes(caffeineCutoffTime);
+  const wakeMin = toPlanMinutes(wakeTime, wakeTime);
+  const maxDayEnd = getPlanDayEndMinutes(targetBedTime, wakeTime);
+  const caffeineCutoffMin = toPlanMinutes(caffeineCutoffTime, wakeTime);
 
   const insights = analyzeSleepInsights(
     params.sleepRecord ? [params.sleepRecord, ...params.recentRecords.filter((r) => r.id !== params.sleepRecord?.id)] : params.recentRecords,
@@ -258,9 +264,7 @@ export function generateCircadianPlan(params: {
   // Keep any fixed items first (e.g., user-added meetings)
   if (params.fixedItems && params.fixedItems.length > 0) {
     for (const fixed of params.fixedItems) {
-      const s = timeToMinutes(fixed.startTime);
-      const e = timeToMinutes(fixed.endTime);
-      occupied.push({ start: s, end: e });
+      occupied.push(toPlanRange(fixed.startTime, fixed.endTime, wakeTime));
       items.push({ ...fixed });
     }
   }
@@ -299,7 +303,7 @@ export function generateCircadianPlan(params: {
     let desiredStart =
       habit.offsetAfterWakeMin !== undefined ? wakeMin + habit.offsetAfterWakeMin : bounds.desired;
     let minStart = bounds.min;
-    let maxEnd = bounds.max;
+    let maxEnd = Math.min(bounds.max, maxDayEnd);
 
     // Enforce caffeine cutoff strictly for coffee/tea
     if (habit.caffeineSafe || habit.category === 'caffeine' || habit.category === 'tea') {
@@ -351,8 +355,6 @@ export function generateCircadianPlan(params: {
     });
   }
 
-  items.sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
-
   const extraSuffix = params.extraNote ? `（已参考你的备注：${params.extraNote}）` : '';
 
   return {
@@ -365,7 +367,7 @@ export function generateCircadianPlan(params: {
     aiSummary: `${insights.energyDescription} 今日咖啡因建议在 ${caffeineCutoffTime} 前结束，${targetBedTime} 左右准备入睡。${extraSuffix}`,
     generatedBy: 'circadian',
     updatedAt: new Date().toISOString(),
-    items,
+    items: sortScheduleItems(items, wakeTime),
   };
 }
 
@@ -375,24 +377,24 @@ export function canRescheduleItem(item: ScheduleItem): boolean {
 
 export function rescheduleRemainingCircadian(
   plan: DayPlan,
-  nowMinutes: number
+  nowPlanMinutes: number
 ): { plan: DayPlan; movedCount: number } {
-  const rawBedMin = timeToMinutes(plan.targetBedTime || '23:30');
-  const bedMin = rawBedMin < 240 ? rawBedMin + 1440 : rawBedMin;
-  const maxDayEnd = Math.min(bedMin - 10, 23 * 60 + 59);
-  const caffeineCutoffMin = timeToMinutes(plan.caffeineCutoffTime || '15:30');
-  const earliest = Math.ceil(Math.max(nowMinutes + 5, 6 * 60) / 5) * 5;
+  const { wakeTime } = plan;
+  const maxDayEnd = getPlanDayEndMinutes(plan.targetBedTime || '23:30', wakeTime);
+  const caffeineCutoffMin = toPlanMinutes(plan.caffeineCutoffTime || '15:30', wakeTime);
+  const earliestDayStart = Math.min(6 * 60, toPlanMinutes(wakeTime || '07:30', wakeTime));
+  const earliest = Math.ceil(Math.max(nowPlanMinutes + 5, earliestDayStart) / 5) * 5;
   const placements = new Map(plan.items.map((item) => [item.id, item]));
   const pending = plan.items.filter(canRescheduleItem).sort((a, b) => {
-    const aOverdue = timeToMinutes(a.startTime) < earliest;
-    const bOverdue = timeToMinutes(b.startTime) < earliest;
+    const aOverdue = toPlanRange(a.startTime, a.endTime, wakeTime).end <= nowPlanMinutes;
+    const bOverdue = toPlanRange(b.startTime, b.endTime, wakeTime).end <= nowPlanMinutes;
     if (aOverdue !== bOverdue) return aOverdue ? -1 : 1;
-    return a.priority - b.priority || timeToMinutes(a.startTime) - timeToMinutes(b.startTime);
+    return a.priority - b.priority || toPlanMinutes(a.startTime, wakeTime) - toPlanMinutes(b.startTime, wakeTime);
   });
 
   let movedCount = 0;
   for (const item of pending) {
-    const originalStart = timeToMinutes(item.startTime);
+    const originalStart = toPlanMinutes(item.startTime, wakeTime);
     const minStart = Math.ceil(Math.max(earliest, originalStart) / 5) * 5;
     const isCaffeine = item.category === 'caffeine' || item.category === 'tea';
     const maxEnd = isCaffeine ? Math.min(caffeineCutoffMin, maxDayEnd) : maxDayEnd;
@@ -400,10 +402,11 @@ export function rescheduleRemainingCircadian(
 
     const occupied = Array.from(placements.values())
       .filter((other) => other.id !== item.id && other.status !== 'skipped')
-      .map((other) => ({
-        start: timeToMinutes(other.startTime),
-        end: Math.max(timeToMinutes(other.endTime), other.status === 'in_progress' ? earliest : 0),
-      }))
+      .map((other) => {
+        const range = toPlanRange(other.startTime, other.endTime, wakeTime);
+        if (other.status === 'in_progress') range.end = Math.max(range.end, earliest);
+        return range;
+      })
       .filter((slot) => slot.end > minStart);
     const slotStart = findAvailableStart(minStart, item.durationMinutes, minStart, maxEnd, occupied, 5);
     if (slotStart === null || slotStart === originalStart) continue;
@@ -420,9 +423,34 @@ export function rescheduleRemainingCircadian(
     plan: {
       ...plan,
       updatedAt: new Date().toISOString(),
-      items: Array.from(placements.values()).sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime)),
+      items: sortScheduleItems(Array.from(placements.values()), wakeTime),
     },
     movedCount,
+  };
+}
+
+export function snoozeScheduleItem(
+  item: ScheduleItem,
+  nowPlanMinutes: number,
+  deltaMinutes: number,
+  wakeTime?: string
+): ScheduleItem {
+  const cutoff = getCircadianDayCutoffMinutes(wakeTime);
+  const dayBoundary = 1440 + cutoff;
+  const originalStart = toPlanMinutes(item.startTime, wakeTime);
+  const baseStart = Math.max(originalStart, nowPlanMinutes, cutoff);
+  const nextStart = Math.min(dayBoundary - 10, baseStart + deltaMinutes);
+  if (nextStart < baseStart || nextStart <= originalStart) return item;
+
+  const nextEnd = Math.min(dayBoundary - 1, nextStart + item.durationMinutes);
+  return {
+    ...item,
+    startTime: minutesToTime(nextStart),
+    endTime: minutesToTime(nextEnd),
+    durationMinutes: nextEnd - nextStart,
+    status: 'pending',
+    snoozeCount: item.snoozeCount + 1,
+    reason: `已手动顺延至 ${minutesToTime(nextStart)}。`,
   };
 }
 

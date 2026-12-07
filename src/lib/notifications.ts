@@ -1,7 +1,7 @@
 import { LocalNotifications } from '@capacitor/local-notifications';
 import type { DayPlan, NotificationPrefs } from '../types/schedule';
 import { isNativeAndroid } from './nativeBridge';
-import { timeToMinutes } from './time';
+import { toPlanRange } from './time';
 
 const FIRED_STORAGE_KEY = 'rhythmai_fired_web_notifs_v1';
 
@@ -79,6 +79,11 @@ function hashToIntId(seed: string): number {
   return Math.abs(hash % 900000) + 1000;
 }
 
+export function getReminderDate(planDate: string, planMinutes: number): Date {
+  const [year, month, day] = planDate.split('-').map(Number);
+  return new Date(year, month - 1, day, 0, planMinutes);
+}
+
 export async function scheduleNativeReminders(
   plan: DayPlan | undefined,
   prefs: NotificationPrefs
@@ -97,7 +102,6 @@ export async function scheduleNativeReminders(
   if (!prefs.enabled) return 0;
 
   const now = new Date();
-  const [y, m, d] = plan.date.split('-').map((v) => Number.parseInt(v, 10));
   const notifications: Array<{
     id: number;
     title: string;
@@ -110,8 +114,8 @@ export async function scheduleNativeReminders(
     if (item.status !== 'pending' && item.status !== 'in_progress') continue;
 
     // 1. Start notification
-    const startMin = Math.max(0, timeToMinutes(item.startTime) - prefs.beforeStartMinutes);
-    const startAt = new Date(y, m - 1, d, Math.floor(startMin / 60), startMin % 60, 0);
+    const { start, end } = toPlanRange(item.startTime, item.endTime, plan.wakeTime);
+    const startAt = getReminderDate(plan.date, Math.max(0, start - prefs.beforeStartMinutes));
     if (startAt.getTime() > now.getTime() + 5000) {
       notifications.push({
         id: hashToIntId(`${plan.date}_start_${item.id}`),
@@ -124,9 +128,8 @@ export async function scheduleNativeReminders(
 
     // 2. Overdue follow-up reminder (only remains scheduled if not marked done!)
     const followDelay = item.reminderFollowUpMin || prefs.overdueFollowUpMinutes || 10;
-    const followMin = timeToMinutes(item.endTime) + followDelay;
-    const followAt = new Date(y, m - 1, d, Math.floor(followMin / 60), followMin % 60, 0);
-    if (followAt.getTime() > now.getTime() + 5000 && followMin < 24 * 60) {
+    const followAt = getReminderDate(plan.date, end + followDelay);
+    if (followAt.getTime() > now.getTime() + 5000) {
       notifications.push({
         id: hashToIntId(`${plan.date}_followup_${item.id}`),
         title: `🔔 还没打卡：${item.title}`,
@@ -165,7 +168,7 @@ export interface InAppAlert {
 
 export function checkWebNotifications(
   plan: DayPlan | undefined,
-  nowMinutes: number,
+  nowPlanMinutes: number,
   prefs: NotificationPrefs
 ): InAppAlert | null {
   if (!plan || !prefs.enabled) return null;
@@ -175,9 +178,10 @@ export function checkWebNotifications(
   for (const item of plan.items) {
     if (item.status !== 'pending' && item.status !== 'in_progress') continue;
 
-    const startTrigger = timeToMinutes(item.startTime) - prefs.beforeStartMinutes;
+    const { start, end } = toPlanRange(item.startTime, item.endTime, plan.wakeTime);
+    const startTrigger = Math.max(0, start - prefs.beforeStartMinutes);
     const startKey = `start_${item.id}_${item.startTime}`;
-    if (nowMinutes >= startTrigger && nowMinutes <= startTrigger + 3 && !fired.has(startKey)) {
+    if (nowPlanMinutes >= startTrigger && nowPlanMinutes <= startTrigger + 3 && !fired.has(startKey)) {
       fired.add(startKey);
       latestAlert = {
         id: startKey,
@@ -189,9 +193,9 @@ export function checkWebNotifications(
     }
 
     const followDelay = item.reminderFollowUpMin || prefs.overdueFollowUpMinutes || 10;
-    const followTrigger = timeToMinutes(item.endTime) + followDelay;
+    const followTrigger = end + followDelay;
     const followKey = `overdue_${item.id}_${item.endTime}`;
-    if (nowMinutes >= followTrigger && nowMinutes <= followTrigger + 60 && !fired.has(followKey)) {
+    if (nowPlanMinutes >= followTrigger && nowPlanMinutes <= followTrigger + 60 && !fired.has(followKey)) {
       fired.add(followKey);
       latestAlert = {
         id: followKey,

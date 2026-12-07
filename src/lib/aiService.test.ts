@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { extractJsonBlock, parseSleepJsonRobust, parseWatchSleepScreenshot } from './aiService';
+import { extractJsonBlock, generateScheduleWithAI, parseSleepJsonRobust, parseWatchSleepScreenshot, rescheduleWithAI } from './aiService';
 import { DEFAULT_AI_CONFIG } from './storage';
 
 describe('AI vision & JSON parser robustness', () => {
@@ -63,5 +63,49 @@ describe('sleep screenshot dates', () => {
   it('does not substitute made-up bed or wake times', async () => {
     mockScreenshot({ date: '2026-12-05', bedTime: '23:40' });
     await expect(parseWatchSleepScreenshot('data:image/png;base64,fixture', config)).rejects.toThrow('未能识别完整');
+  });
+});
+
+describe('AI circadian schedules', () => {
+  const aiConfig = { ...DEFAULT_AI_CONFIG, apiKey: 'test-key', targetBedTime: '02:00' };
+  const request = { date: '2026-12-07', recentRecords: [], habits: [], aiConfig };
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  function respondWith(items: Array<Record<string, string>>) {
+    vi.stubGlobal('window', { setTimeout, clearTimeout });
+    const fetch = vi.fn(async (_url: string, _options: RequestInit) => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ items }) } }],
+    })));
+    vi.stubGlobal('fetch', fetch);
+    return fetch;
+  }
+
+  it('normalizes and sorts midnight-crossing and post-midnight tasks', async () => {
+    const fetch = respondWith([
+      { title: 'late', startTime: '01:00', endTime: '01:30' },
+      { title: 'crossing', startTime: '23:30', endTime: '00:30' },
+      { title: 'morning', startTime: '07:30', endTime: '08:00' },
+    ]);
+    const result = await generateScheduleWithAI(request);
+    expect(result.items.map(({ title, durationMinutes }) => [title, durationMinutes])).toEqual([
+      ['morning', 30], ['crossing', 60], ['late', 30],
+    ]);
+    expect(String(fetch.mock.calls[0][1].body)).toContain('00:00–04:59');
+  });
+
+  it('accepts an overnight AI reschedule and rejects overlap with a crossing task', async () => {
+    respondWith([
+      { title: 'move', startTime: '22:00', endTime: '22:30' },
+      { title: 'fixed', startTime: '23:30', endTime: '00:30' },
+    ]);
+    const plan = await generateScheduleWithAI(request);
+    plan.items[1].isFixed = true;
+    const input = { plan, nowPlanMinutes: 1470, aiConfig };
+    const id = plan.items[0].id;
+    respondWith([{ id, startTime: '01:00' }]);
+    expect((await rescheduleWithAI(input)).items[1]).toMatchObject({ id, startTime: '01:00', endTime: '01:30' });
+    respondWith([{ id, startTime: '00:20' }]);
+    await expect(rescheduleWithAI({ ...input, nowPlanMinutes: 1388 })).rejects.toThrow('重叠');
   });
 });

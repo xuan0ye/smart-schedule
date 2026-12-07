@@ -313,6 +313,9 @@ export const DEFAULT_AI_CONFIG: AIConfig = {
   visionBaseUrl: '',
   visionApiKey: '',
   visionModel: AI_PROVIDER_PRESETS.qwen.defaultVisionModel,
+  audioModel: '',
+  audioBaseUrl: '',
+  audioApiKey: '',
   userPersona:
     '平时以科研为主，正在备考英语六级；喜欢科学时间点喝咖啡和下午茶，每天希望稍微运动一下，容易忙起来忘事，需要清晰可执行且不过度焦虑的日程节奏。',
   targetSleepHours: 7.5,

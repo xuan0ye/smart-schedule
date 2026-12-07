@@ -18,7 +18,6 @@ import org.json.JSONObject;
 
 import java.text.SimpleDateFormat;
 import java.util.Calendar;
-import java.util.Date;
 import java.util.Locale;
 
 public class TodayScheduleWidget extends AppWidgetProvider {
@@ -95,13 +94,67 @@ public class TodayScheduleWidget extends AppWidgetProvider {
         }
     }
 
-    private static String todayStr() {
-        return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+    private static int clockMinutes(Calendar time) {
+        return time.get(Calendar.HOUR_OF_DAY) * 60 + time.get(Calendar.MINUTE);
     }
 
-    private static int nowMinutes() {
-        Calendar cal = Calendar.getInstance();
-        return cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
+    private static int planMinutes(String time, int cutoff) {
+        int minutes = parseMinutes(time);
+        return minutes >= 0 && minutes < cutoff ? minutes + 1440 : minutes;
+    }
+
+    private static int planStart(JSONObject item, int cutoff) {
+        return planMinutes(item.optString("startTime", ""), cutoff);
+    }
+
+    private static int planEnd(JSONObject item, int start, int cutoff) {
+        int end = planMinutes(item.optString("endTime", ""), cutoff);
+        if (start < 0 || end < 0) return -1;
+        return end > start ? end : end + 1440;
+    }
+
+    private static boolean comesBefore(JSONObject item, JSONObject other, int cutoff) {
+        if (other == null) return true;
+        int start = planStart(item, cutoff);
+        int otherStart = planStart(other, cutoff);
+        return start < otherStart || (start == otherStart &&
+                planEnd(item, start, cutoff) < planEnd(other, otherStart, cutoff));
+    }
+
+    private static String displayStart(String time, int cutoff) {
+        return planMinutes(time, cutoff) >= 1440 ? "次日 " + time : time;
+    }
+
+    private static JSONArray readItems(String itemsJson) {
+        try {
+            return new JSONArray(itemsJson);
+        } catch (Exception ignored) {
+            return new JSONArray();
+        }
+    }
+
+    private static int nowPlanMinutes(SharedPreferences prefs, Calendar now, JSONArray items) {
+        String savedDate = prefs.getString("date", "");
+        SimpleDateFormat formatter = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        int raw = clockMinutes(now);
+        if (savedDate.isEmpty() || savedDate.equals(formatter.format(now.getTime()))) return raw;
+
+        int cutoff = prefs.getInt("dayCutoffMin", 300);
+        if (raw >= cutoff) return -1;
+        Calendar yesterday = (Calendar) now.clone();
+        yesterday.add(Calendar.DAY_OF_YEAR, -1);
+        if (!savedDate.equals(formatter.format(yesterday.getTime()))) return -1;
+
+        int bedtime = parseMinutes(prefs.getString("targetBedTime", "23:30"));
+        if (prefs.getBoolean("hasLateBedtime", bedtime >= 0 && bedtime < cutoff)) return raw + 1440;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            String status = item.optString("status", "pending");
+            if (("pending".equals(status) || "in_progress".equals(status)) &&
+                    planEnd(item, planStart(item, cutoff), cutoff) > 1440) return raw + 1440;
+        }
+        return -1;
     }
 
     static LiveSnapshot computeLiveSnapshot(Context context) {
@@ -109,20 +162,21 @@ public class TodayScheduleWidget extends AppWidgetProvider {
                 ScheduleWidgetPlugin.PREFS_NAME, Context.MODE_PRIVATE);
 
         LiveSnapshot snap = new LiveSnapshot();
-        String savedDate = prefs.getString("date", "");
         String itemsJson = prefs.getString("itemsJson", "");
+        JSONArray arr = readItems(itemsJson);
+        int cutoff = prefs.getInt("dayCutoffMin", 300);
         String targetBedTime = prefs.getString("targetBedTime", "23:30");
+        int now = nowPlanMinutes(prefs, Calendar.getInstance(), arr);
 
-        if (itemsJson == null || itemsJson.isEmpty() || (!savedDate.isEmpty() && !savedDate.equals(todayStr()))) {
-            // Fallback to stored summary strings (or prompt to open today)
-            if (!savedDate.isEmpty() && !savedDate.equals(todayStr())) {
-                snap.headerLabel = "朝夕智排 · 新的一天";
-                snap.currentTitle = "早安！打开记录昨晚睡眠";
-                snap.currentTimeRange = "生成今天的节律安排";
-                snap.nextLine = "支持任意手表截图导入或一键打卡";
-                snap.hasCompletableTask = false;
-                return snap;
-            }
+        if (now < 0) {
+            snap.headerLabel = "朝夕智排 · 新的一天";
+            snap.currentTitle = "早安！打开记录昨晚睡眠";
+            snap.currentTimeRange = "生成今天的节律安排";
+            snap.nextLine = "支持任意手表截图导入或一键打卡";
+            return snap;
+        }
+
+        if (arr.length() == 0) {
             snap.currentTitle = prefs.getString("currentTitle", snap.currentTitle);
             snap.currentTimeRange = prefs.getString("currentTimeRange", snap.currentTimeRange);
             String nextTitle = prefs.getString("nextTitle", "暂无下一项");
@@ -134,87 +188,84 @@ public class TodayScheduleWidget extends AppWidgetProvider {
             return snap;
         }
 
-        try {
-            JSONArray arr = new JSONArray(itemsJson);
-            int now = nowMinutes();
-            JSONObject currentObj = null;
-            JSONObject firstOverdue = null;
-            JSONObject nextObj = null;
-            int overdueCount = 0;
-            int doneCount = 0;
-            int totalCount = 0;
+        JSONObject inProgress = null;
+        JSONObject currentObj = null;
+        JSONObject firstOverdue = null;
+        JSONObject nextObj = null;
+        int overdueCount = 0;
+        int doneCount = 0;
+        int totalCount = 0;
 
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject item = arr.optJSONObject(i);
-                if (item == null) continue;
-                String status = item.optString("status", "pending");
-                if ("skipped".equals(status)) continue;
-                totalCount++;
-                if ("done".equals(status)) {
-                    doneCount++;
-                    continue;
-                }
-
-                int s = parseMinutes(item.optString("startTime", ""));
-                int e = parseMinutes(item.optString("endTime", ""));
-
-                if ("in_progress".equals(status)) {
-                    currentObj = item;
-                } else if (s >= 0 && e > s && now >= s && now < e && currentObj == null) {
-                    currentObj = item;
-                }
-
-                if (e > 0 && e <= now) {
-                    overdueCount++;
-                    if (firstOverdue == null) firstOverdue = item;
-                } else if (s > now && nextObj == null) {
-                    nextObj = item;
-                }
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject item = arr.optJSONObject(i);
+            if (item == null) continue;
+            String status = item.optString("status", "pending");
+            if ("skipped".equals(status)) continue;
+            totalCount++;
+            if ("done".equals(status)) {
+                doneCount++;
+                continue;
             }
 
-            snap.doneCount = doneCount;
-            snap.totalCount = totalCount;
-            snap.overdueCount = overdueCount;
+            int s = planStart(item, cutoff);
+            int e = planEnd(item, s, cutoff);
+            if (e < 0) continue;
+            if ("in_progress".equals(status)) {
+                if (now < e && comesBefore(item, inProgress, cutoff)) inProgress = item;
+            } else if (now >= s && now < e && comesBefore(item, currentObj, cutoff)) {
+                currentObj = item;
+            }
 
-            JSONObject focus = currentObj != null ? currentObj : (firstOverdue != null ? firstOverdue : nextObj);
-            if (focus != null) {
-                snap.currentTaskId = focus.optString("id", "");
-                snap.hasCompletableTask = !snap.currentTaskId.isEmpty();
-                String title = focus.optString("title", "待办事项");
-                String start = focus.optString("startTime", "");
-                String end = focus.optString("endTime", "");
-                int s = parseMinutes(start);
-                int e = parseMinutes(end);
+            if (e <= now) {
+                overdueCount++;
+                if (comesBefore(item, firstOverdue, cutoff)) firstOverdue = item;
+            } else if ("pending".equals(status) && s > now && comesBefore(item, nextObj, cutoff)) {
+                nextObj = item;
+            }
+        }
 
-                if (currentObj != null && focus == currentObj) {
-                    snap.headerLabel = "正在进行";
-                    snap.currentTitle = title;
-                    int remain = Math.max(1, e - now);
-                    snap.currentTimeRange = start + " – " + end + " · 还剩 " + remain + " 分钟";
-                } else if (firstOverdue != null && focus == firstOverdue) {
-                    snap.headerLabel = "⏰ 漏做提醒";
-                    snap.currentTitle = title;
-                    snap.currentTimeRange = "原定 " + start + " – " + end + " · 记得补卡";
-                } else {
-                    snap.headerLabel = "下一项预告";
-                    snap.currentTitle = title;
-                    int waitMin = Math.max(1, s - now);
-                    snap.currentTimeRange = start + " – " + end + " · " + waitMin + " 分钟后";
-                }
+        snap.doneCount = doneCount;
+        snap.totalCount = totalCount;
+        snap.overdueCount = overdueCount;
 
-                if (nextObj != null && nextObj != focus) {
-                    snap.nextLine = "稍后 " + nextObj.optString("startTime", "") + " · " + nextObj.optString("title", "");
-                } else {
-                    snap.nextLine = "目标入睡 " + targetBedTime + " · 点卡片查看全天";
-                }
+        if (inProgress != null) currentObj = inProgress;
+        JSONObject focus = currentObj != null ? currentObj : (firstOverdue != null ? firstOverdue : nextObj);
+        if (focus != null) {
+            snap.currentTaskId = focus.optString("id", "");
+            snap.hasCompletableTask = !snap.currentTaskId.isEmpty();
+            String title = focus.optString("title", "待办事项");
+            String start = displayStart(focus.optString("startTime", ""), cutoff);
+            String end = focus.optString("endTime", "");
+            int s = planStart(focus, cutoff);
+            int e = planEnd(focus, s, cutoff);
+
+            if (currentObj != null && focus == currentObj) {
+                snap.headerLabel = "正在进行";
+                snap.currentTitle = title;
+                int remain = Math.max(1, e - now);
+                snap.currentTimeRange = start + " – " + end + " · 还剩 " + remain + " 分钟";
+            } else if (firstOverdue != null && focus == firstOverdue) {
+                snap.headerLabel = "⏰ 漏做提醒";
+                snap.currentTitle = title;
+                snap.currentTimeRange = "原定 " + start + " – " + end + " · 记得补卡";
             } else {
-                snap.headerLabel = "今日完成";
-                snap.currentTitle = "今天的安排都完成啦";
-                snap.currentTimeRange = "争取 " + targetBedTime + " 前放松休息";
-                snap.nextLine = "明天继续保持舒服的节律";
-                snap.hasCompletableTask = false;
+                snap.headerLabel = "下一项预告";
+                snap.currentTitle = title;
+                int waitMin = Math.max(1, s - now);
+                snap.currentTimeRange = start + " – " + end + " · " + waitMin + " 分钟后";
             }
-        } catch (Exception ignored) {
+
+            if (nextObj != null && nextObj != focus) {
+                snap.nextLine = "稍后 " + displayStart(nextObj.optString("startTime", ""), cutoff) + " · " + nextObj.optString("title", "");
+            } else {
+                snap.nextLine = "目标入睡 " + targetBedTime + " · 点卡片查看全天";
+            }
+        } else {
+            snap.headerLabel = "今日完成";
+            snap.currentTitle = "今天的安排都完成啦";
+            snap.currentTimeRange = "争取 " + targetBedTime + " 前放松休息";
+            snap.nextLine = "明天继续保持舒服的节律";
+            snap.hasCompletableTask = false;
         }
 
         return snap;
@@ -265,45 +316,37 @@ public class TodayScheduleWidget extends AppWidgetProvider {
 
         SharedPreferences prefs = context.getSharedPreferences(
                 ScheduleWidgetPlugin.PREFS_NAME, Context.MODE_PRIVATE);
-        String itemsJson = prefs.getString("itemsJson", "");
+        JSONArray items = readItems(prefs.getString("itemsJson", ""));
+        Calendar trigger = Calendar.getInstance();
+        int rawNow = clockMinutes(trigger);
+        int cutoff = prefs.getInt("dayCutoffMin", 300);
+        int now = nowPlanMinutes(prefs, trigger, items);
+        int nextTriggerMin = rawNow + 15;
 
-        int now = nowMinutes();
-        int nextTriggerMin = now + 15; // default periodic refresh every 15 min
-
-        if (itemsJson != null && !itemsJson.isEmpty()) {
-            try {
-                JSONArray arr = new JSONArray(itemsJson);
-                int earliest = Integer.MAX_VALUE;
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject item = arr.optJSONObject(i);
-                    if (item == null) continue;
-                    String status = item.optString("status", "pending");
-                    if ("done".equals(status) || "skipped".equals(status)) continue;
-                    int s = parseMinutes(item.optString("startTime", ""));
-                    int e = parseMinutes(item.optString("endTime", ""));
-                    if (s > now && s < earliest) earliest = s;
-                    if (e > now && e < earliest) earliest = e;
-                }
-                if (earliest < Integer.MAX_VALUE) {
-                    nextTriggerMin = Math.min(earliest, now + 20);
-                }
-            } catch (Exception ignored) {
+        if (now >= 0) {
+            // Recompute the active plan at midnight and when its overnight tail ends.
+            int dayBoundary = now >= 1440 ? 1440 + cutoff : 1440;
+            int earliest = dayBoundary;
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) continue;
+                String status = item.optString("status", "pending");
+                if ("done".equals(status) || "skipped".equals(status)) continue;
+                int start = planStart(item, cutoff);
+                int end = planEnd(item, start, cutoff);
+                if (start > now) earliest = Math.min(earliest, start);
+                if (end > now) earliest = Math.min(earliest, end);
             }
+            nextTriggerMin = Math.min(earliest, now + 15) - (now - rawNow);
         }
 
-        Calendar trigger = Calendar.getInstance();
+        trigger.add(Calendar.DAY_OF_YEAR, nextTriggerMin / 1440);
+        trigger.set(Calendar.HOUR_OF_DAY, (nextTriggerMin % 1440) / 60);
+        trigger.set(Calendar.MINUTE, nextTriggerMin % 60);
         trigger.set(Calendar.SECOND, 3);
         trigger.set(Calendar.MILLISECOND, 0);
-        if (nextTriggerMin >= 1440) {
-            trigger.add(Calendar.DAY_OF_YEAR, 1);
-            trigger.set(Calendar.HOUR_OF_DAY, 0);
-            trigger.set(Calendar.MINUTE, 5);
-        } else {
-            trigger.set(Calendar.HOUR_OF_DAY, nextTriggerMin / 60);
-            trigger.set(Calendar.MINUTE, nextTriggerMin % 60);
-            if (trigger.getTimeInMillis() <= System.currentTimeMillis() + 5000) {
-                trigger.setTimeInMillis(System.currentTimeMillis() + 60_000L);
-            }
+        if (trigger.getTimeInMillis() <= System.currentTimeMillis()) {
+            trigger.setTimeInMillis(System.currentTimeMillis() + 1_000L);
         }
 
         Intent refreshIntent = new Intent(context, TodayScheduleWidget.class);

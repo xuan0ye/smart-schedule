@@ -1,12 +1,14 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import type { DayPlan, ScheduleItem } from '../types/schedule';
+import type { DayPlan } from '../types/schedule';
 import type { ThemeId } from './themes';
-import { getTodayDateStr, timeToMinutes } from './time';
+import { getCircadianDayCutoffMinutes, getTodayDateStr, isPostMidnightTime, sortScheduleItems, toPlanRange } from './time';
 
 export interface WidgetSyncPayload {
   date: string;
   themeId: ThemeId;
   targetBedTime: string;
+  dayCutoffMin: number;
+  hasLateBedtime: boolean;
   itemsJson: string;
   currentTitle: string;
   currentTimeRange: string;
@@ -50,14 +52,19 @@ export function isNativeAndroid(): boolean {
 
 export function buildWidgetSnapshot(
   plan: DayPlan | undefined,
-  nowMinutes: number,
+  nowPlanMinutes: number,
   ongoingEnabled: boolean,
-  themeId: ThemeId = 'paper'
+  themeId: ThemeId = 'paper',
+  configuredBedTime?: string
 ): WidgetSyncPayload {
   const date = plan?.date || getTodayDateStr();
   const targetBedTime = plan?.targetBedTime || '23:30';
+  const wakeTime = plan?.wakeTime;
+  const dayCutoffMin = getCircadianDayCutoffMinutes(wakeTime);
+  const hasLateBedtime = isPostMidnightTime(configuredBedTime || targetBedTime, wakeTime);
+  const items = sortScheduleItems(plan?.items ?? [], wakeTime);
   const itemsJson = JSON.stringify(
-    (plan?.items || []).map((i) => ({
+    items.map((i) => ({
       id: i.id,
       title: i.title,
       startTime: i.startTime,
@@ -72,6 +79,8 @@ export function buildWidgetSnapshot(
       date,
       themeId,
       targetBedTime,
+      dayCutoffMin,
+      hasLateBedtime,
       itemsJson: '[]',
       currentTitle: '今日尚未生成节律计划',
       currentTimeRange: '打开朝夕智排 · 记录睡眠',
@@ -87,45 +96,41 @@ export function buildWidgetSnapshot(
     };
   }
 
-  const activeItems = plan.items.filter((i) => i.status !== 'skipped');
-  const doneCount = activeItems.filter((i) => i.status === 'done').length;
+  const activeItems = items.filter((item) => item.status !== 'skipped')
+    .map((item) => ({ item, ...toPlanRange(item.startTime, item.endTime, wakeTime) }));
+  const doneCount = activeItems.filter(({ item }) => item.status === 'done').length;
   const totalCount = activeItems.length;
 
-  const overdueItems = activeItems.filter(
-    (i) => (i.status === 'pending' || i.status === 'in_progress') && timeToMinutes(i.endTime) <= nowMinutes
+  const overdueItems = activeItems.filter(({ item, end }) =>
+    (item.status === 'pending' || item.status === 'in_progress') && end <= nowPlanMinutes
   );
+  const currentItem = (activeItems.find(({ item, end }) => item.status === 'in_progress' && nowPlanMinutes < end) ||
+    activeItems.find(({ item, start, end }) =>
+      item.status === 'pending' && start <= nowPlanMinutes && nowPlanMinutes < end
+    ))?.item;
+  const nextItem = activeItems.find(({ item, start }) => item.status === 'pending' && start > nowPlanMinutes)?.item;
 
-  const currentItem: ScheduleItem | undefined =
-    activeItems.find((i) => i.status === 'in_progress') ||
-    activeItems.find(
-      (i) =>
-        i.status === 'pending' &&
-        timeToMinutes(i.startTime) <= nowMinutes &&
-        timeToMinutes(i.endTime) > nowMinutes
-    );
-
-  const nextItem: ScheduleItem | undefined = activeItems.find(
-    (i) => i.status === 'pending' && timeToMinutes(i.startTime) > nowMinutes
-  );
-
-  const focusItem = currentItem || overdueItems[0] || nextItem;
+  const focusItem = currentItem || overdueItems[0]?.item || nextItem;
+  const displayStart = (time: string) => isPostMidnightTime(time, wakeTime) ? `次日 ${time}` : time;
 
   return {
     date,
     themeId,
     targetBedTime,
+    dayCutoffMin,
+    hasLateBedtime,
     itemsJson,
     currentTitle: focusItem
       ? overdueItems.length > 0 && !currentItem
         ? `待补：${focusItem.title}`
         : focusItem.title
       : '今日计划已全部完成',
-    currentTimeRange: focusItem ? `${focusItem.startTime} – ${focusItem.endTime}` : '好好休息，准备入睡',
+    currentTimeRange: focusItem ? `${displayStart(focusItem.startTime)} – ${focusItem.endTime}` : '好好休息，准备入睡',
     currentCategory: focusItem?.category || 'rest',
     nextTitle: nextItem && nextItem.id !== focusItem?.id ? nextItem.title : '之后暂无待办安排',
-    nextTime: nextItem && nextItem.id !== focusItem?.id ? nextItem.startTime : targetBedTime,
+    nextTime: nextItem && nextItem.id !== focusItem?.id ? displayStart(nextItem.startTime) : targetBedTime,
     overdueCount: overdueItems.length,
-    overdueTitle: overdueItems[0]?.title || '',
+    overdueTitle: overdueItems[0]?.item.title || '',
     doneCount,
     totalCount,
     ongoingEnabled,
@@ -135,11 +140,12 @@ export function buildWidgetSnapshot(
 
 export async function syncNativeWidgetAndLockscreen(
   plan: DayPlan | undefined,
-  nowMinutes: number,
+  nowPlanMinutes: number,
   ongoingEnabled: boolean,
-  themeId: ThemeId = 'paper'
+  themeId: ThemeId = 'paper',
+  configuredBedTime?: string
 ): Promise<void> {
-  const payload = buildWidgetSnapshot(plan, nowMinutes, ongoingEnabled, themeId);
+  const payload = buildWidgetSnapshot(plan, nowPlanMinutes, ongoingEnabled, themeId, configuredBedTime);
   try {
     localStorage.setItem('rhythmai_widget_snapshot', JSON.stringify(payload));
   } catch {
