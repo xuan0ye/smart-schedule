@@ -506,8 +506,15 @@ export function App() {
     setSleepRecords(loadSleepRecords());
     setHabits(loadHabits());
     setDayPlans(loadDayPlans());
+    setAIConfig(loadAIConfig());
     setNotifPrefs(loadNotifPrefs());
-    showToast('已同步恢复所有数据');
+    const nextSurvey = loadSurveyPrefs();
+    setSurveyPrefs(nextSurvey);
+    if (nextSurvey?.completed) setShowOnboarding(false);
+    const nextTheme = loadThemePreference();
+    setThemePref(nextTheme);
+    applyThemeToDocument(nextTheme);
+    showToast('已同步恢复所有数据、AI 配置与主题');
   };
 
   if (showOnboarding) {

@@ -101,4 +101,52 @@ if (manifest.includes('TodayScheduleWidget')) {
 }
 
 fs.writeFileSync(manifestPath, manifest, 'utf8');
+
+// Patch android/app/build.gradle for fixed persistent signing & monotonic versionCode
+const appGradlePath = path.join(root, 'android', 'app', 'build.gradle');
+if (fs.existsSync(appGradlePath)) {
+  let gradle = fs.readFileSync(appGradlePath, 'utf8');
+  const versionCode = Number.parseInt(process.env.APP_VERSION_CODE || '10', 10) || 10;
+  const versionName = process.env.APP_VERSION_NAME || `1.0.${versionCode}`;
+
+  gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
+  gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
+
+  if (!gradle.includes('signingConfigs')) {
+    const signingBlock = `    signingConfigs {
+        persistent {
+            def ksPath = System.getenv("KEYSTORE_PATH")
+            if (ksPath != null && file(ksPath).exists()) {
+                storeFile file(ksPath)
+                storeType "PKCS12"
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KEY_ALIAS")
+                keyPassword System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            if (System.getenv("KEYSTORE_PATH") != null && file(System.getenv("KEYSTORE_PATH")).exists()) {
+                signingConfig signingConfigs.persistent
+            }
+        }
+        release {
+            if (System.getenv("KEYSTORE_PATH") != null && file(System.getenv("KEYSTORE_PATH")).exists()) {
+                signingConfig signingConfigs.persistent
+            }
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }`;
+    gradle = gradle.replace(
+      /buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?\}\s*\}/,
+      signingBlock
+    );
+  }
+
+  fs.writeFileSync(appGradlePath, gradle, 'utf8');
+  console.log(`[inject-android-native] 已写入固定签名配置，版本号 versionCode=${versionCode} (${versionName})`);
+}
+
 console.log('[inject-android-native] 已成功注入 Android 桌面交互小部件（支持一键添加、主题联动、自动翻页与桌面打卡）！');

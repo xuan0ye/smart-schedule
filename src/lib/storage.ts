@@ -8,6 +8,7 @@ import type {
   SurveyPreferences,
   UserRolePreset,
 } from '../types/schedule';
+import { loadThemePreference, saveThemePreference, type ThemePreference } from './themes';
 import { getTodayDateStr } from './time';
 
 const KEYS = {
@@ -408,24 +409,31 @@ export interface BackupPayload {
   habits: HabitTemplate[];
   dayPlans: Record<string, DayPlan>;
   notifPrefs: NotificationPrefs;
+  aiConfig?: AIConfig;
+  surveyPrefs?: SurveyPreferences | null;
+  themePref?: ThemePreference;
 }
 
-export function exportAllData(): string {
+export function exportAllData(includeAI = true): string {
   const payload: BackupPayload = {
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     sleepRecords: loadSleepRecords(),
     habits: loadHabits(),
     dayPlans: loadDayPlans(),
     notifPrefs: loadNotifPrefs(),
+    surveyPrefs: loadSurveyPrefs(),
+    themePref: loadThemePreference(),
+    ...(includeAI ? { aiConfig: loadAIConfig() } : {}),
   };
   return JSON.stringify(payload, null, 2);
 }
 
 export function importAllData(jsonStr: string): BackupPayload {
-  const parsed = JSON.parse(jsonStr) as Partial<BackupPayload>;
+  const trimmed = jsonStr.trim();
+  const parsed = JSON.parse(trimmed) as Partial<BackupPayload>;
   if (!parsed || typeof parsed !== 'object') {
-    throw new Error('备份文件格式不正确');
+    throw new Error('备份内容格式不正确');
   }
   const sleepRecords = Array.isArray(parsed.sleepRecords) ? parsed.sleepRecords : loadSleepRecords();
   const habits = Array.isArray(parsed.habits) ? parsed.habits : loadHabits();
@@ -436,12 +444,26 @@ export function importAllData(jsonStr: string): BackupPayload {
   saveHabits(habits);
   saveDayPlans(dayPlans);
   saveNotifPrefs(notifPrefs);
+
+  if (parsed.aiConfig && typeof parsed.aiConfig === 'object') {
+    saveAIConfig({ ...DEFAULT_AI_CONFIG, ...parsed.aiConfig });
+  }
+  if (parsed.surveyPrefs && typeof parsed.surveyPrefs === 'object') {
+    saveSurveyPrefs(parsed.surveyPrefs);
+  }
+  if (parsed.themePref) {
+    saveThemePreference(parsed.themePref);
+  }
+
   return {
-    version: 1,
+    version: parsed.version || 2,
     exportedAt: parsed.exportedAt || new Date().toISOString(),
     sleepRecords,
     habits,
     dayPlans,
     notifPrefs,
+    aiConfig: loadAIConfig(),
+    surveyPrefs: loadSurveyPrefs(),
+    themePref: loadThemePreference(),
   };
 }

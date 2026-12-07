@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardPaste,
+  Copy,
   Download,
   Eye,
   EyeOff,
@@ -14,6 +16,7 @@ import {
   Loader2,
   Palette,
   RotateCcw,
+  Share2,
   Smartphone,
   Upload,
 } from 'lucide-react';
@@ -22,6 +25,8 @@ import { CATEGORY_META } from '../lib/circadian';
 import {
   isNativeAndroid,
   requestPinDesktopWidget,
+  saveNativeBackupFile,
+  shareNativeBackupText,
 } from '../lib/nativeBridge';
 import {
   getWebNotificationStatus,
@@ -80,6 +85,8 @@ export function ProfilePanel({
   const [notifMsg, setNotifMsg] = useState<string | null>(null);
   const [widgetMsg, setWidgetMsg] = useState<string | null>(null);
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
+  const [showPasteBox, setShowPasteBox] = useState(false);
+  const [pasteText, setPasteText] = useState('');
   const importInputRef = useRef<HTMLInputElement>(null);
 
   const enabledHabits = habits.filter((h) => h.enabled);
@@ -168,16 +175,61 @@ export function ProfilePanel({
     }
   };
 
-  const handleExport = () => {
-    const data = exportAllData();
+  const handleCopyBackup = async () => {
+    const data = exportAllData(true);
+    try {
+      await navigator.clipboard.writeText(data);
+      setBackupMsg('已复制完整备份文本（含睡眠记录、习惯、AI 配置与主题），可直接粘贴到微信文件传输助手或备忘录保存！');
+    } catch {
+      setPasteText(data);
+      setShowPasteBox(true);
+      setBackupMsg('请全选复制下方文本框里的备份内容。');
+    }
+  };
+
+  const handleShareBackup = async () => {
+    const data = exportAllData(true);
+    const ok = await shareNativeBackupText('朝夕智排完整数据备份', data);
+    if (ok) {
+      setBackupMsg('已呼出系统分享，可发到微信/QQ/备忘录永久留存。');
+    } else {
+      await handleCopyBackup();
+    }
+  };
+
+  const handleExport = async () => {
+    const data = exportAllData(true);
+    const filename = `RhythmAI-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    if (isNativeAndroid()) {
+      const res = await saveNativeBackupFile(filename, data);
+      if (res.ok) {
+        setBackupMsg(`已保存到：${res.displayPath}（打开系统“文件管理 → Download”就能看到）`);
+        return;
+      }
+      setBackupMsg(`写入文件失败（${res.error || '权限不足'}），建议直接点「复制备份文本」或「分享备份」。`);
+      return;
+    }
     const blob = new Blob([data], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `rhythmai-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
-    setBackupMsg('已导出备份文件。');
+    setBackupMsg(`已下载备份文件：${filename}`);
+  };
+
+  const handlePasteRestore = () => {
+    if (!pasteText.trim()) return;
+    try {
+      importAllData(pasteText);
+      onDataImported();
+      setPasteText('');
+      setShowPasteBox(false);
+      setBackupMsg('数据、习惯、AI 配置与主题已全部恢复成功！');
+    } catch (err) {
+      setBackupMsg(err instanceof Error ? `恢复失败：${err.message}` : '备份格式不正确');
+    }
   };
 
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -187,7 +239,7 @@ export function ProfilePanel({
       const text = await file.text();
       importAllData(text);
       onDataImported();
-      setBackupMsg('数据恢复成功！');
+      setBackupMsg('文件备份恢复成功！');
     } catch (err) {
       setBackupMsg(err instanceof Error ? err.message : '导入失败');
     } finally {
@@ -756,32 +808,88 @@ export function ProfilePanel({
               </ul>
             )}
 
-            <div className="flex gap-2 pt-1">
-              <button
-                type="button"
-                onClick={handleExport}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] py-2 text-xs font-semibold text-[var(--text)]"
-              >
-                <Download className="h-3.5 w-3.5" />
-                导出备份
-              </button>
+            <div className="space-y-2 border-t border-[var(--border)] pt-3">
+              <p className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                数据备份与一键恢复（含睡眠、习惯、AI 配置与主题）
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyBackup}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl py-2 text-xs font-semibold active:scale-95"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  复制备份文本
+                </button>
+                <button
+                  type="button"
+                  onClick={handleShareBackup}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] py-2 text-xs font-semibold text-[var(--text)] active:scale-95"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  分享到微信/笔记
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExport}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] py-2 text-xs font-semibold text-[var(--text)] active:scale-95"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  存到 Download
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPasteBox((v) => !v)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] py-2 text-xs font-semibold text-[var(--text)] active:scale-95"
+                >
+                  <ClipboardPaste className="h-3.5 w-3.5" />
+                  粘贴文本恢复
+                </button>
+              </div>
+
               <button
                 type="button"
                 onClick={() => importInputRef.current?.click()}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--surface-2)] py-2 text-xs font-semibold text-[var(--text)]"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-2xl border border-dashed border-[var(--border-strong)] py-2 text-xs font-medium text-[var(--text-secondary)]"
               >
                 <Upload className="h-3.5 w-3.5" />
-                导入恢复
+                或从手机 JSON 文件恢复
               </button>
+
+              {showPasteBox && (
+                <div className="space-y-2 rounded-2xl bg-[var(--surface-2)] p-3">
+                  <textarea
+                    rows={4}
+                    value={pasteText}
+                    onChange={(e) => setPasteText(e.target.value)}
+                    placeholder="把之前复制的备份文本粘贴到这里..."
+                    className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] p-2.5 font-mono text-[11px] text-[var(--text)] outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handlePasteRestore}
+                    className="w-full rounded-xl py-2 text-xs font-semibold"
+                    style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+                  >
+                    确认恢复全部数据
+                  </button>
+                </div>
+              )}
+
               <input
                 ref={importInputRef}
                 type="file"
-                accept="application/json"
+                accept="application/json,.json,text/plain"
                 onChange={handleImport}
                 className="hidden"
               />
             </div>
-            {backupMsg && <p className="text-xs text-[var(--accent-text)]">{backupMsg}</p>}
+            {backupMsg && (
+              <p className="rounded-xl bg-[var(--accent-soft)] px-3 py-2 text-xs leading-relaxed text-[var(--accent-text)]">
+                {backupMsg}
+              </p>
+            )}
           </div>
         )}
       </div>

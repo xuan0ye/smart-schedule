@@ -2,9 +2,14 @@ package com.rhythmai.smartschedule;
 
 import android.appwidget.AppWidgetManager;
 import android.content.ComponentName;
+import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -14,6 +19,11 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import org.json.JSONArray;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 
 @CapacitorPlugin(name = "ScheduleWidget")
 public class ScheduleWidgetPlugin extends Plugin {
@@ -117,5 +127,74 @@ public class ScheduleWidgetPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void saveBackupToDownloads(PluginCall call) {
+        String filename = call.getString("filename", "RhythmAI-backup.json");
+        String content = call.getString("content", "");
+        Context context = getContext();
+
+        try {
+            byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
+                values.put(MediaStore.Downloads.MIME_TYPE, "application/json");
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+
+                Uri uri = context.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) {
+                    call.reject("无法在 Download 目录创建备份文件");
+                    return;
+                }
+                try (OutputStream out = context.getContentResolver().openOutputStream(uri)) {
+                    if (out == null) {
+                        call.reject("无法写入备份文件");
+                        return;
+                    }
+                    out.write(bytes);
+                    out.flush();
+                }
+            } else {
+                File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                if (!dir.exists()) dir.mkdirs();
+                File file = new File(dir, filename);
+                try (FileOutputStream out = new FileOutputStream(file)) {
+                    out.write(bytes);
+                    out.flush();
+                }
+            }
+
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("displayPath", "手机存储 / Download / " + filename);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("保存备份失败: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void shareBackupText(PluginCall call) {
+        String title = call.getString("title", "朝夕智排数据备份");
+        String content = call.getString("content", "");
+        Context context = getContext();
+
+        try {
+            Intent sendIntent = new Intent(Intent.ACTION_SEND);
+            sendIntent.setType("text/plain");
+            sendIntent.putExtra(Intent.EXTRA_SUBJECT, title);
+            sendIntent.putExtra(Intent.EXTRA_TEXT, content);
+            Intent chooser = Intent.createChooser(sendIntent, title);
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(chooser);
+
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("呼出系统分享失败: " + e.getMessage());
+        }
     }
 }

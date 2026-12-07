@@ -28,7 +28,19 @@ jobs:
           npm install
           npm run build
 
-      - name: Add Capacitor Android platform & inject widget and lockscreen plugin
+      - name: Decode persistent Android signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "${{ github.workspace }}/rhythmai.p12"
+            echo "KEYSTORE_PATH=${{ github.workspace }}/rhythmai.p12" >> "$GITHUB_ENV"
+          fi
+
+      - name: Add Capacitor Android platform & inject native widget, backup, and signing
+        env:
+          APP_VERSION_CODE: ${{ github.run_number }}
+          APP_VERSION_NAME: 1.0.${{ github.run_number }}
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
@@ -36,14 +48,18 @@ jobs:
           node android-native/scripts/inject-android-native.mjs
           npx cap sync android
 
-      - name: Build Debug APK
+      - name: Build Signed Upgradeable APK
         working-directory: android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleRelease
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rhythmai-android-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: rhythmai-android-apk
+          path: android/app/build/outputs/apk/release/app-release.apk

@@ -38,6 +38,8 @@ interface ScheduleWidgetPluginInterface {
   requestPinWidget(): Promise<PinWidgetResult>;
   getWidgetStatus(options?: { consumeCompleted?: boolean }): Promise<WidgetStatusResult>;
   clearOngoingNotification(): Promise<{ ok: boolean }>;
+  saveBackupToDownloads(options: { filename: string; content: string }): Promise<{ ok: boolean; displayPath: string }>;
+  shareBackupText(options: { title: string; content: string }): Promise<{ ok: boolean }>;
 }
 
 const ScheduleWidget = registerPlugin<ScheduleWidgetPluginInterface>('ScheduleWidget');
@@ -173,4 +175,39 @@ export async function fetchWidgetStatus(consumeCompleted = false): Promise<Widge
   } catch {
     return { widgetCount: 0, pinSupported: false, completedIds: [] };
   }
+}
+
+export async function saveNativeBackupFile(
+  filename: string,
+  content: string
+): Promise<{ ok: boolean; displayPath?: string; error?: string }> {
+  if (!isNativeAndroid()) {
+    return { ok: false, error: 'non-native' };
+  }
+  try {
+    const res = await ScheduleWidget.saveBackupToDownloads({ filename, content });
+    return { ok: res.ok, displayPath: res.displayPath };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : '保存失败' };
+  }
+}
+
+export async function shareNativeBackupText(title: string, content: string): Promise<boolean> {
+  if (isNativeAndroid()) {
+    try {
+      const res = await ScheduleWidget.shareBackupText({ title, content });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      await navigator.share({ title, text: content });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
