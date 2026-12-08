@@ -487,7 +487,7 @@ export async function rescheduleWithAI(params: {
 }
 
 export async function parseWatchSleepScreenshot(
-  imageDataUrl: string,
+  imageDataUrl: string | string[],
   aiConfig: AIConfig
 ): Promise<ParsedSleepResult> {
   const visionBaseUrl = (aiConfig.visionBaseUrl?.trim() || aiConfig.baseUrl).trim();
@@ -498,10 +498,21 @@ export async function parseWatchSleepScreenshot(
     throw new Error('请先在「我的 → AI 模型配置」中填写支持识图的大模型 API Key');
   }
 
+  const images = (Array.isArray(imageDataUrl) ? imageDataUrl : [imageDataUrl]).filter(Boolean);
+  if (images.length === 0) {
+    throw new Error('未读取到有效截图，请重新选择图片');
+  }
+
   // Put instructions inside the user multimodal turn for maximum compatibility across DashScope VL / OpenAI / Gemini gateways
+  const multiTileNote = images.length > 1
+    ? `本次发送了 ${images.length} 张图，它们是同一张长截图从上到下的高清分段（相邻分段略有重叠），请合并所有分段完整读取。\n`
+    : '';
   const promptText = `你是睡眠数据提取助手，专门识别各类智能手表、手环或健康 App（包括 Apple 健康/Apple Watch、华为运动健康、小米运动健康、荣耀运动健康、Garmin Connect、OPPO/vivo 健康、Samsung Health、Sleep Cycle 等）的睡眠详情截图。
-请准确读取截图中的：入睡时间、起床时间、总睡眠时长（分钟）、睡眠评分（0-100）、深睡时长（分钟）、浅睡时长（分钟）、快速眼动REM时长（分钟）、清醒次数。
-另外，如果截图清楚显示该次睡眠记录的日期，提取为 "date": "YYYY-MM-DD"（跨夜取起床日期）。若只显示 MM月DD日，使用当前年份 ${getTodayDateStr().slice(0, 4)}。无明确记录日期时省略 date。
+${multiTileNote}请准确读取截图中的：入睡时间、起床时间、总睡眠时长（分钟）、睡眠评分（0-100）、深睡时长（分钟）、浅睡时长（分钟）、快速眼动REM时长（分钟）、清醒次数。
+重要校对规则：
+1. 仔细辨认睡眠阶段图下方左右两侧的「入睡 HH:mm」与「醒来/起床 HH:mm」小字，逐位如实抄录，切勿猜测或把凌晨入睡（例如 05:27）擅自改成昨晚时间。
+2. 若图中明确给出「夜间睡眠 / 总睡眠时长」（例如 5小时54分钟 = 354 分钟），请直接换算成总分钟数填入 durationMinutes，并与入睡/起床时间差交叉核对（允许扣除中间清醒时间）。
+3. 如果截图清楚显示该次睡眠记录的日期（如 12月8日 或 12/8），提取为 "date": "YYYY-MM-DD"（跨夜取起床日期）。若只显示 MM月DD日 或 MM/DD，使用当前年份 ${getTodayDateStr().slice(0, 4)}。无明确记录日期时省略 date。
 请严格只输出以下格式的 JSON（不要输出任何额外解释文字）：
 {
   "bedTime": "HH:mm",
@@ -517,22 +528,39 @@ export async function parseWatchSleepScreenshot(
 }
 注意：bedTime 和 wakeTime 必须是 24 小时制 HH:mm；如果截图中没有某一项，省略该字段即可。`;
 
-  const raw = await callOpenAICompatible({
-    baseUrl: visionBaseUrl,
-    apiKey: visionApiKey,
-    model: visionModel,
-    messages: [
-      {
-        role: 'user',
-        content: [
-          { type: 'image_url', image_url: { url: imageDataUrl } },
-          { type: 'text', text: promptText },
-        ],
-      },
-    ],
-    temperature: 0.1,
-    maxTokens: 4096,
-  });
+  const requestSleep = (urls: string[], highDetail: boolean) =>
+    callOpenAICompatible({
+      baseUrl: visionBaseUrl,
+      apiKey: visionApiKey,
+      model: visionModel,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            ...urls.map((url) => ({
+              type: 'image_url',
+              image_url: highDetail ? { url, detail: 'high' } : { url },
+            })),
+            { type: 'text', text: promptText },
+          ],
+        },
+      ],
+      temperature: 0.1,
+      maxTokens: 4096,
+    });
+
+  let raw: string;
+  try {
+    raw = await requestSleep(images, true);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    // Some strict OpenAI-compatible gateways reject detail:"high" or multiple image_url parts with HTTP 400/422.
+    if (/接口返回\s*(?:400|422)/.test(msg)) {
+      raw = await requestSleep([images[0]], false);
+    } else {
+      throw err;
+    }
+  }
 
   const parsed = parseSleepJsonRobust(raw);
   const bedTime = typeof parsed?.bedTime === 'string' ? parsed.bedTime.trim().padStart(5, '0') : '';

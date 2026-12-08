@@ -108,4 +108,45 @@ describe('AI circadian schedules', () => {
     respondWith([{ id, startTime: '00:20' }]);
     await expect(rescheduleWithAI({ ...input, nowPlanMinutes: 1388 })).rejects.toThrow('重叠');
   });
+
+  it('sends high-detail tiles for long sleep screenshots and falls back cleanly on strict 400 gateways', async () => {
+    const okBody = JSON.stringify({
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            date: '2026-12-08',
+            bedTime: '05:27',
+            wakeTime: '11:39',
+            durationMinutes: 354,
+            qualityScore: 73,
+            deepSleepMinutes: 77,
+            awakeCount: 1,
+          }),
+        },
+      }],
+    });
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response('{"error":"detail not supported"}', { status: 400 }))
+      .mockResolvedValueOnce(new Response(okBody, { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+
+    const parsed = await parseWatchSleepScreenshot(
+      ['data:image/jpeg;base64,TILE1', 'data:image/jpeg;base64,TILE2'],
+      aiConfig
+    );
+    expect(parsed).toMatchObject({
+      date: '2026-12-08',
+      bedTime: '05:27',
+      wakeTime: '11:39',
+      durationMinutes: 354,
+      qualityScore: 73,
+      deepSleepMinutes: 77,
+      awakeCount: 1,
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(String(fetch.mock.calls[0][1].body)).toContain('"detail":"high"');
+    expect(String(fetch.mock.calls[0][1].body)).toContain('TILE2');
+    expect(String(fetch.mock.calls[1][1].body)).not.toContain('"detail":"high"');
+    expect(String(fetch.mock.calls[1][1].body)).not.toContain('TILE2');
+  });
 });

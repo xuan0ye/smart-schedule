@@ -39,7 +39,7 @@ interface SleepPanelProps {
   onGoSettings: () => void;
 }
 
-function compressImageToDataUrl(file: File, maxDim = 1080): Promise<string> {
+function prepareSleepScreenshotImages(file: File): Promise<string[]> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -49,28 +49,61 @@ function compressImageToDataUrl(file: File, maxDim = 1080): Promise<string> {
         return;
       }
       const img = new Image();
-      const timer = window.setTimeout(() => resolve(rawDataUrl), 6000);
+      const timer = window.setTimeout(() => resolve([rawDataUrl]), 6000);
       img.onload = () => {
         window.clearTimeout(timer);
         try {
-          const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+          const srcW = img.width || 1;
+          const srcH = img.height || 1;
+          const aspect = srcH / srcW;
+
+          // Long vertical share screenshots (e.g. Huawei/Xiaomi/Apple 1:3~1:5):
+          // Preserve crisp readable width (~1080px) and slice into overlapping high-res tiles
+          if (aspect > 2.0) {
+            const targetW = Math.min(srcW, 1080);
+            const scale = targetW / srcW;
+            const tileSrcH = Math.max(1, Math.round(srcW * 2.0));
+            const overlapSrcH = Math.round(tileSrcH * 0.14);
+            const stepSrcH = Math.max(1, tileSrcH - overlapSrcH);
+            const tiles: string[] = [];
+
+            for (let sy = 0; sy < srcH && tiles.length < 3; sy += stepSrcH) {
+              const sh = Math.min(tileSrcH, srcH - sy);
+              if (sh < srcW * 0.3 && tiles.length > 0) break;
+              const canvas = document.createElement('canvas');
+              canvas.width = Math.max(1, Math.round(targetW));
+              canvas.height = Math.max(1, Math.round(sh * scale));
+              const ctx = canvas.getContext('2d');
+              if (!ctx) continue;
+              ctx.drawImage(img, 0, sy, srcW, sh, 0, 0, canvas.width, canvas.height);
+              tiles.push(canvas.toDataURL('image/jpeg', 0.9));
+              if (sy + sh >= srcH) break;
+            }
+            if (tiles.length > 0) {
+              resolve(tiles);
+              return;
+            }
+          }
+
+          // Standard single-screen screenshot: preserve up to 1440px max edge at high quality
+          const scale = Math.min(1, 1440 / Math.max(srcW, srcH));
           const canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.round(img.width * scale));
-          canvas.height = Math.max(1, Math.round(img.height * scale));
+          canvas.width = Math.max(1, Math.round(srcW * scale));
+          canvas.height = Math.max(1, Math.round(srcH * scale));
           const ctx = canvas.getContext('2d');
           if (!ctx) {
-            resolve(rawDataUrl);
+            resolve([rawDataUrl]);
             return;
           }
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          resolve(canvas.toDataURL('image/jpeg', 0.82));
+          resolve([canvas.toDataURL('image/jpeg', 0.9)]);
         } catch {
-          resolve(rawDataUrl);
+          resolve([rawDataUrl]);
         }
       };
       img.onerror = () => {
         window.clearTimeout(timer);
-        resolve(rawDataUrl);
+        resolve([rawDataUrl]);
       };
       img.src = rawDataUrl;
     };
@@ -139,8 +172,8 @@ export function SleepPanel({
     setParseMessage(null);
     setIsParsing(true);
     try {
-      const dataUrl = await compressImageToDataUrl(file);
-      const parsed = await parseWatchSleepScreenshot(dataUrl, aiConfig);
+      const images = await prepareSleepScreenshotImages(file);
+      const parsed = await parseWatchSleepScreenshot(images, aiConfig);
       const detected = parsed.date && parsed.date <= today ? parsed.date : undefined;
       if (detected && detected !== selectedDate) selectDate(detected);
       setBedTime(parsed.bedTime);
